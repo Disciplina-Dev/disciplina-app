@@ -118,7 +118,7 @@ describe('candidate relance counter + history', () => {
             subject: 'Bonjour {{prenom}}',
             body: '<p>Bonjour {{prenom}}</p>',
             peda_level: null,
-            attachment: null,
+            attachments: [],
             created_at: new Date(),
             updated_at: new Date(),
         });

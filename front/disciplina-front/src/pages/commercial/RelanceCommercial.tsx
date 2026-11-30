@@ -369,7 +369,7 @@ export default function RelanceCommercial() {
             <div className="rounded-xl bg-[var(--ds-surface-sunken)] border border-[var(--ds-border)] px-4 py-3 text-sm text-[var(--ds-text-muted)]">
               <span className="text-xs text-[var(--ds-text-subtle)]">
                 Objet : <strong className="text-[var(--ds-text-muted)]">{template.subject}</strong>
-                {template.attachment ? ` · PJ : ${template.attachment.filename}` : ''}
+                {template.attachments.length > 0 ? ` · PJ : ${template.attachments.map((a) => a.filename).join(', ')}` : ''}
               </span>
               <div
                 className="prose prose-sm max-w-none text-[var(--ds-text-muted)] line-clamp-4 mt-1"

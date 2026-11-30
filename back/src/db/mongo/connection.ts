@@ -1,4 +1,5 @@
 import mongoose, { type Connection, type Model } from 'mongoose';
+import { randomUUID } from 'crypto';
 import { env } from '../../config/env';
 import { logger } from '../../external/logger';
 import { MailTemplateModel } from './schemas/mailTemplate.schema';
@@ -255,6 +256,40 @@ async function shareRhMailTemplates<T>(model: Model<T>): Promise<void> {
     }
 }
 
+/**
+ * Convertit l'ancien format mono-PJ (`attachment`: objet|null) vers le nouveau
+ * tableau `attachments` (0..n). Idempotent : un document déjà migré n'a plus le
+ * champ `attachment`.
+ */
+async function migrateMailTemplateAttachments(model: Model<unknown>): Promise<void> {
+    const legacy = await model.collection.find({ attachment: { $exists: true } }).toArray();
+    if (legacy.length === 0) return;
+
+    let converted = 0;
+    for (const raw of legacy) {
+        const doc = raw as {
+            _id: unknown;
+            attachment?: { filename?: string; contentType?: string; driveFileId?: string } | null;
+        };
+        const update: Record<string, unknown> = { $unset: { attachment: '' } };
+        if (doc.attachment?.driveFileId) {
+            update.$set = {
+                attachments: [
+                    {
+                        id: randomUUID(),
+                        filename: doc.attachment.filename ?? 'piece-jointe',
+                        contentType: doc.attachment.contentType ?? 'application/octet-stream',
+                        driveFileId: doc.attachment.driveFileId,
+                    },
+                ],
+            };
+        }
+        await model.collection.updateOne({ _id: doc._id as mongoose.Types.ObjectId }, update);
+        converted++;
+    }
+    logger.info({ count: converted }, 'MongoDB: pièces jointes de modèles migrées vers un tableau');
+}
+
 async function patchAndSeed(
     region: 'reunion' | 'annemasse',
     conn: Connection,
@@ -269,6 +304,11 @@ async function patchAndSeed(
         await shareRhMailTemplates(mailTemplateModel);
     } catch (err) {
         logger.warn({ err }, `MongoDB (${region}): partage modèles RH échoué`);
+    }
+    try {
+        await migrateMailTemplateAttachments(mailTemplateModel);
+    } catch (err) {
+        logger.warn({ err }, `MongoDB (${region}): migration pièces jointes modèles échouée`);
     }
 }
 

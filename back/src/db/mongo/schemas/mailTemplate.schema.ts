@@ -3,6 +3,7 @@ import { MailTemplate, MailSignature, PEDA_LEVELS, MAIL_TEMPLATE_KINDS } from '.
 
 const attachmentSchema = new Schema(
     {
+        id: { type: String, required: true },
         filename: { type: String, required: true },
         contentType: { type: String, required: true },
         driveFileId: { type: String, required: true },
@@ -21,7 +22,7 @@ const mailTemplateSchema = new Schema<MailTemplate & Document>(
         peda_level: { type: String, enum: [...PEDA_LEVELS, null], default: null },
         kind: { type: String, enum: [...MAIL_TEMPLATE_KINDS, null], default: null },
         theme: { type: String, match: /^#[0-9a-f]{6}$/i, default: null },
-        attachment: { type: attachmentSchema, default: null },
+        attachments: { type: [attachmentSchema], default: [] },
         created_at: { type: Date, default: Date.now },
         updated_at: { type: Date, default: Date.now },
     },

@@ -26,6 +26,14 @@ import { env } from '../config/env';
 
 export class GoogleNotConnectedError extends Error {}
 export class TemplateNotFoundError extends Error {}
+/** L'identifiant de pièce jointe ne correspond à aucune PJ du modèle. */
+export class AttachmentNotFoundError extends Error {}
+/** Le modèle a atteint le nombre maximal de pièces jointes. */
+export class TooManyAttachmentsError extends Error {
+    constructor(public readonly max: number) {
+        super(`Trop de pièces jointes (max ${max})`);
+    }
+}
 /** Un seul modèle peut porter un niveau de relance donné. */
 export class DuplicatePedaLevelError extends Error {}
 /** Un modèle système (kind) ne peut pas être supprimé. */
@@ -78,6 +86,12 @@ export const NO_CODE_RH_TEMPLATES_V2_KEY = 'mails_no_code_rh_templates_v2';
 export const EXTERNAL_LINK_SEEDED_KEY = 'external_link_template_seeded';
 
 /** Forme renvoyée au front : pas de _id Mongo brut, pas de contenu de PJ (juste les métadonnées). */
+export interface MailTemplateAttachmentDTO {
+    id: string;
+    filename: string;
+    contentType: string;
+}
+
 export interface MailTemplateDTO {
     id: string;
     name: string;
@@ -89,8 +103,12 @@ export interface MailTemplateDTO {
     kind: MailTemplateKind | null;
     /** Couleur de cadre hex appliquée à l'envoi ; null = classique (pas d'enveloppe). */
     theme: string | null;
-    attachment: { filename: string; contentType: string } | null;
+    /** Pièces jointes (métadonnées seulement ; le contenu reste sur Drive). */
+    attachments: MailTemplateAttachmentDTO[];
 }
+
+/** Nombre maximal de pièces jointes par modèle. */
+export const MAX_TEMPLATE_ATTACHMENTS = 10;
 
 /** Données modifiables d'un modèle. `pedaLevel` n'est retenu que pour le scope `peda`. */
 export interface MailTemplateInput {
@@ -110,7 +128,11 @@ function toDTO(t: MailTemplate): MailTemplateDTO {
         pedaLevel: t.peda_level ?? null,
         kind: t.kind ?? null,
         theme: t.theme ?? null,
-        attachment: t.attachment ? { filename: t.attachment.filename, contentType: t.attachment.contentType } : null,
+        attachments: (t.attachments ?? []).map((a) => ({
+            id: a.id,
+            filename: a.filename,
+            contentType: a.contentType,
+        })),
     };
 }
 
@@ -206,7 +228,7 @@ export class MailTemplateService {
             body: sanitizeMailHtml(data.body),
             peda_level: pedaLevel,
             theme: data.theme ?? null,
-            attachment: null,
+            attachments: [],
             created_at: now,
             updated_at: now,
         });
@@ -266,7 +288,7 @@ export class MailTemplateService {
                 subject: tpl.subject,
                 body: tpl.body,
                 peda_level: tpl.pedaLevel,
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -296,7 +318,7 @@ export class MailTemplateService {
                 body: AB_SIGNATURE_BODY,
                 peda_level: null,
                 kind: 'ab_signature',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -326,7 +348,7 @@ export class MailTemplateService {
                 body: AB_RELANCE_BODY,
                 peda_level: null,
                 kind: 'ab_relance',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -353,7 +375,7 @@ export class MailTemplateService {
                 subject: CV_IMPORT_SUBJECT,
                 body: CV_IMPORT_BODY,
                 peda_level: null,
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -430,7 +452,7 @@ export class MailTemplateService {
                 body: PROPOSITION_CANDIDAT_BODY,
                 peda_level: null,
                 kind: 'proposition_candidat',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -459,7 +481,7 @@ export class MailTemplateService {
                 body: INTERVIEW_INVITATION_BODY,
                 peda_level: null,
                 kind: 'interview_invitation',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -488,7 +510,7 @@ export class MailTemplateService {
                 body: EXTERNAL_LINK_BODY,
                 peda_level: null,
                 kind: 'external_link',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -517,7 +539,7 @@ export class MailTemplateService {
                 body: TEST_FAILURE_REDIRECTION_BODY,
                 peda_level: null,
                 kind: 'test_failure_redirection',
-                attachment: null,
+                attachments: [],
                 created_at: now,
                 updated_at: now,
             });
@@ -531,11 +553,11 @@ export class MailTemplateService {
         if (!doc || !this.canAccess(doc, userId)) throw new TemplateNotFoundError();
         // Un modèle système (kind) ne peut pas être supprimé, seulement édité.
         if (doc.kind) throw new SystemTemplateError();
-        // Nettoyage de la PJ sur Drive (best-effort).
-        if (doc.attachment) {
+        // Nettoyage des PJ sur Drive (best-effort).
+        if (doc.attachments?.length) {
             try {
                 const drive = await this.driveForUser(userId);
-                await drive.deleteFile(doc.attachment.driveFileId);
+                await Promise.allSettled(doc.attachments.map((a) => drive.deleteFile(a.driveFileId)));
             } catch {
                 /* ignore : on supprime quand même le modèle */
             }
@@ -543,72 +565,92 @@ export class MailTemplateService {
         await getModels().MailTemplate.deleteOne({ _id: id });
     }
 
-    // ── Pièce jointe (1 par modèle, zippée sur Drive) ────────────────────
-    async setAttachment(
+    // ── Pièces jointes (0..n par modèle, zippées sur Drive) ──────────────
+    /**
+     * Ajoute une ou plusieurs PJ au modèle (sans écraser les existantes).
+     * Chaque fichier est zippé puis stocké sur le Drive de l'utilisateur.
+     */
+    async addAttachments(
         userId: number,
         id: string,
-        filename: string,
-        contentType: string,
-        content: Buffer,
+        files: { filename: string; contentType: string; content: Buffer }[],
     ): Promise<MailTemplateDTO> {
         const doc = await getModels().MailTemplate.findOne({ _id: id });
         if (!doc || !this.canAccess(doc, userId)) throw new TemplateNotFoundError();
+        if (files.length === 0) return toDTO(doc.toObject() as MailTemplate);
 
-        const drive = await this.driveForUser(userId);
-        // Remplace l'ancienne PJ si présente.
-        if (doc.attachment?.driveFileId) {
-            try {
-                await drive.deleteFile(doc.attachment.driveFileId);
-            } catch {
-                /* ignore */
-            }
+        const existing = doc.attachments ?? [];
+        if (existing.length + files.length > MAX_TEMPLATE_ATTACHMENTS) {
+            throw new TooManyAttachmentsError(MAX_TEMPLATE_ATTACHMENTS);
         }
 
-        const zipped = gzipSync(content);
-        const uploaded = await drive.uploadFile(
-            `${filename}.gz`,
-            'application/gzip',
-            zipped,
-            env.DRIVE_TEMPLATES_FOLDER_ID,
-        );
+        const drive = await this.driveForUser(userId);
+        const uploaded: MailTemplateAttachment[] = [];
+        for (const file of files) {
+            const zipped = gzipSync(file.content);
+            const driveFile = await drive.uploadFile(
+                `${file.filename}.gz`,
+                'application/gzip',
+                zipped,
+                env.DRIVE_TEMPLATES_FOLDER_ID,
+            );
+            uploaded.push({
+                id: randomUUID(),
+                filename: file.filename,
+                contentType: file.contentType,
+                driveFileId: driveFile.id,
+            });
+        }
 
-        const attachment: MailTemplateAttachment = { filename, contentType, driveFileId: uploaded.id };
-        doc.set({ attachment, updated_at: new Date() });
+        doc.set({ attachments: [...existing, ...uploaded], updated_at: new Date() });
         await doc.save();
         return toDTO(doc.toObject() as MailTemplate);
     }
 
-    async removeAttachment(userId: number, id: string): Promise<MailTemplateDTO> {
+    /** Supprime une PJ identifiée par son id stable (et le fichier Drive associé). */
+    async removeAttachment(userId: number, id: string, attachmentId: string): Promise<MailTemplateDTO> {
         const doc = await getModels().MailTemplate.findOne({ _id: id });
         if (!doc || !this.canAccess(doc, userId)) throw new TemplateNotFoundError();
-        if (doc.attachment?.driveFileId) {
-            try {
-                const drive = await this.driveForUser(userId);
-                await drive.deleteFile(doc.attachment.driveFileId);
-            } catch {
-                /* ignore */
-            }
+        const existing: MailTemplateAttachment[] = doc.attachments ?? [];
+        const target = existing.find((a) => a.id === attachmentId);
+        if (!target) throw new AttachmentNotFoundError();
+
+        try {
+            const drive = await this.driveForUser(userId);
+            await drive.deleteFile(target.driveFileId);
+        } catch {
+            /* ignore : on retire quand même la PJ du modèle */
         }
-        doc.set({ attachment: null, updated_at: new Date() });
+
+        doc.set({
+            attachments: existing.filter((a) => a.id !== attachmentId),
+            updated_at: new Date(),
+        });
         await doc.save();
         return toDTO(doc.toObject() as MailTemplate);
     }
 
-    /** Télécharge le .zip depuis Drive et le décompresse → fichier original (base64) prêt à attacher. */
-    async resolveAttachment(
+    /** Télécharge et décompresse toutes les PJ → fichiers originaux (base64) prêts à attacher. */
+    async resolveAttachments(
         userId: number,
         id: string,
-    ): Promise<{ filename: string; contentType: string; content: string }> {
+    ): Promise<{ filename: string; contentType: string; content: string }[]> {
         const doc = await getModels().MailTemplate.findOne({ _id: id }).lean<MailTemplate>();
-        if (!doc || !this.canAccess(doc, userId) || !doc.attachment) throw new TemplateNotFoundError();
+        if (!doc || !this.canAccess(doc, userId)) throw new TemplateNotFoundError();
+        const list = doc.attachments ?? [];
+        if (list.length === 0) return [];
         const drive = await this.driveForUser(userId);
-        const { buffer } = await drive.downloadFile(doc.attachment.driveFileId);
-        const original = gunzipSync(buffer);
-        return {
-            filename: doc.attachment.filename,
-            contentType: doc.attachment.contentType,
-            content: original.toString('base64'),
-        };
+        const resolved: { filename: string; contentType: string; content: string }[] = [];
+        for (const attachment of list) {
+            const { buffer } = await drive.downloadFile(attachment.driveFileId);
+            const original = gunzipSync(buffer);
+            resolved.push({
+                filename: attachment.filename,
+                contentType: attachment.contentType,
+                content: original.toString('base64'),
+            });
+        }
+        return resolved;
     }
 
     // ── Signature (une par user+scope, image sur Drive) ──────────────────

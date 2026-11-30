@@ -46,6 +46,7 @@ export interface MailTemplateInput {
 
 /** Métadonnées de PJ renvoyées par l'API (le contenu reste sur Drive). */
 export interface MailTemplateAttachmentMeta {
+  id: string
   filename: string
   contentType: string
 }
@@ -66,7 +67,7 @@ export interface MailTemplate {
   pedaLevel: PedaLevel | null
   kind: MailTemplateKind | null
   theme: string | null
-  attachment: MailTemplateAttachmentMeta | null
+  attachments: MailTemplateAttachmentMeta[]
 }
 
 /** PJ résolue (contenu base64) prête à être attachée à un envoi. */
@@ -107,22 +108,22 @@ export async function deleteTemplate(id: string): Promise<void> {
   await tplFetch(`/${id}`, { method: 'DELETE' })
 }
 
-// ── Pièce jointe ─────────────────────────────────────────────────────────────
-export async function uploadTemplateAttachment(id: string, file: File): Promise<MailTemplate> {
+// ── Pièces jointes ───────────────────────────────────────────────────────────
+export async function uploadTemplateAttachments(id: string, files: File[]): Promise<MailTemplate> {
   const form = new FormData()
-  form.append('file', file)
-  const res = await tplFetch(`/${id}/attachment`, { method: 'POST', body: form })
+  for (const file of files) form.append('files', file)
+  const res = await tplFetch(`/${id}/attachments`, { method: 'POST', body: form })
   return ((await res.json()) as { template: MailTemplate }).template
 }
 
-export async function deleteTemplateAttachment(id: string): Promise<MailTemplate> {
-  const res = await tplFetch(`/${id}/attachment`, { method: 'DELETE' })
+export async function deleteTemplateAttachment(id: string, attachmentId: string): Promise<MailTemplate> {
+  const res = await tplFetch(`/${id}/attachments/${attachmentId}`, { method: 'DELETE' })
   return ((await res.json()) as { template: MailTemplate }).template
 }
 
-export async function resolveTemplateAttachment(id: string): Promise<ResolvedAttachment> {
-  const res = await tplFetch(`/${id}/attachment`)
-  return ((await res.json()) as { attachment: ResolvedAttachment }).attachment
+export async function resolveTemplateAttachments(id: string): Promise<ResolvedAttachment[]> {
+  const res = await tplFetch(`/${id}/attachments`)
+  return ((await res.json()) as { attachments: ResolvedAttachment[] }).attachments
 }
 
 // ── Signature ────────────────────────────────────────────────────────────────
