@@ -413,28 +413,39 @@ curl -i https://app-reunion.disciplina.re/.well-known/oauth-protected-resource/a
 
 Both must return `application/json` (OAuth metadata) — not `text/html` (SPA).
 
+### Running back/scripts in production
+
+The databases publish no port in production (`backend-net` only) and the prod backend image ships neither `back/scripts/` nor ts-node, so `back/scripts/*.ts` run in the one-off `back-tools` service (`docker-compose.prod.yaml`, profile `tools`, Dockerfile `build` stage, same env files and MySQL CA as `backend`). It is never started by `up` / `deploy.sh`. From the repo root on the prod machine:
+
+```bash
+BACK_TOOLS=(docker compose -f docker-compose.yaml -f docker-compose.prod.yaml --profile tools run --rm --build back-tools)
+"${BACK_TOOLS[@]}" npx ts-node scripts/<script>.ts [args]
+```
+
+`--build` rebuilds from the checked-out code, so the script matches the deployed release. The sections below use this `BACK_TOOLS` shorthand.
+
 ### NIR key derivation & rotation (GDPR_INF_02.2)
 
 NIR (`identity.social_security_number`) are AES-256-GCM encrypted with a key derived by HKDF-SHA256 from `SSN_ENCRYPTION_KEY` + the per-deployment `SSN_KDF_SALT` (both in `back/.env`, both required, generate each with `openssl rand -hex 32`, never reuse the `.env.example` values). Each value carries a `kid` (key fingerprint).
 
-**First rollout / any rotation** (run from `back/` on the prod machine, backup first with `scripts/backup.sh`):
+**First rollout / any rotation** (from the repo root on the prod machine via `BACK_TOOLS`, see *Running back/scripts in production*; backup first with `scripts/backup.sh`):
 
 1. Generate a new `SSN_ENCRYPTION_KEY` and `SSN_KDF_SALT`; put the old key (and old salt, if it had one) in `SSN_ENCRYPTION_KEY_PREVIOUS` / `SSN_KDF_SALT_PREVIOUS`. Store all values in the password manager. First rollout (legacy `'ssn-salt'` format): keep the current key as `SSN_ENCRYPTION_KEY_PREVIOUS` only.
 2. Deploy. Reads work for legacy, previous and current values; new writes use the new key.
-3. `npx ts-node scripts/rotate-ssn-key.ts --tenant all --dry-run`, then without `--dry-run`. Idempotent; re-run if it reports skipped records.
-4. `npx ts-node scripts/rotate-ssn-key.ts --tenant all --verify` must exit 0 (no plaintext, none on an old key, all decryptable) = acceptance criterion.
+3. `"${BACK_TOOLS[@]}" npx ts-node scripts/rotate-ssn-key.ts --tenant all --dry-run`, then without `--dry-run`. Idempotent; re-run if it reports skipped records.
+4. `"${BACK_TOOLS[@]}" npx ts-node scripts/rotate-ssn-key.ts --tenant all --verify` must exit 0 (no plaintext, none on an old key, all decryptable) = acceptance criterion.
 5. Remove `*_PREVIOUS` only once step 4 is green **and** backups taken with the old key have expired (retention: GDPR_INF_07.3).
 
 ### Health data encryption & rotation (GDPR_INF_02.3)
 
 `identity.psh_referral_request`, `synthesis.special_needs`, `synthesis.pedagogical_recommendations.psh_specific_support` and `emergency_contact` (whole object) are stored as one AES-256-GCM string `h1:<kid>:<iv>:<tag>:<data>`, key derived by HKDF from `HEALTH_ENCRYPTION_KEY` + `HEALTH_KDF_SALT` (distinct from the NIR key; both required in `back/.env`, generate each with `openssl rand -hex 32`). No HDS hosting: this is application-level encryption only (see #1129).
 
-**First rollout / any rotation** (from `back/` on the prod machine, backup first with `scripts/backup.sh`):
+**First rollout / any rotation** (from the repo root on the prod machine via `BACK_TOOLS`; backup first with `scripts/backup.sh`):
 
 1. Add `HEALTH_ENCRYPTION_KEY` / `HEALTH_KDF_SALT` (rotation: move the old pair to `HEALTH_ENCRYPTION_KEY_PREVIOUS` / `HEALTH_KDF_SALT_PREVIOUS`). Store in the password manager.
 2. Deploy. Reads accept plaintext (not yet migrated) and previous-key values; new writes are encrypted with the active key.
-3. `npx ts-node scripts/encrypt-health-fields.ts --tenant all --dry-run`, then without `--dry-run`. Idempotent; re-run if it reports skipped records.
-4. `npx ts-node scripts/encrypt-health-fields.ts --tenant all --verify` must exit 0 = acceptance criterion.
+3. `"${BACK_TOOLS[@]}" npx ts-node scripts/encrypt-health-fields.ts --tenant all --dry-run`, then without `--dry-run`. Idempotent; re-run if it reports skipped records.
+4. `"${BACK_TOOLS[@]}" npx ts-node scripts/encrypt-health-fields.ts --tenant all --verify` must exit 0 = acceptance criterion.
 5. Remove `*_PREVIOUS` only once step 4 is green **and** old backups have expired (GDPR_INF_07.3).
 
 Note: `scripts/seed_annemasse_test_data.py` writes plaintext `psh_specific_support` (test data); run step 3 after seeding if needed.
@@ -489,8 +500,8 @@ on candidates in contract with no linked offer, from the offer where they appear
 
 ```bash
 ./scripts/backup-db.sh                                                          # 1. full backup
-cd back && npx ts-node scripts/backfill-candidate-contract-offer.ts --dry-run   # 2. read the report
-npx ts-node scripts/backfill-candidate-contract-offer.ts                        # 3. apply
+"${BACK_TOOLS[@]}" npx ts-node scripts/backfill-candidate-contract-offer.ts --dry-run   # 2. read the report
+"${BACK_TOOLS[@]}" npx ts-node scripts/backfill-candidate-contract-offer.ts             # 3. apply
 ```
 
 ### Sectors referential audit (manual, before dropping the legacy columns)

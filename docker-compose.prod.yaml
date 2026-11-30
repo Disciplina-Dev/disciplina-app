@@ -61,6 +61,32 @@ services:
     ports: !override
       - "127.0.0.1:16686:16686"
 
+  # Conteneur ponctuel pour back/scripts/*.ts (bases joignables seulement via
+  # backend-net, image prod sans scripts/ ni ts-node). Profil "tools" : jamais
+  # démarré par `up` / deploy.sh. Usage : HOWTODEPLOY.md § Running back/scripts.
+  back-tools:
+    profiles: ["tools"]
+    build:
+      context: ./back/
+      dockerfile: Dockerfile
+      target: build
+    env_file:
+      - ./.env
+      - ./back/.env
+    environment:
+      - NODE_ENV=production
+      - MYSQL_SSL_CA=/run/secrets/mysql-ca.pem
+    volumes:
+      - ./database/mysql/mysql-data/ca.pem:/run/secrets/mysql-ca.pem:ro
+    networks:
+      - backend-net
+    depends_on:
+      sql-db:
+        condition: service_healthy
+      nosql-db:
+        condition: service_healthy
+    restart: "no"
+
   startup-script:
     environment:
       NODE_ENV: production
