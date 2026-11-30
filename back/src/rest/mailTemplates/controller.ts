@@ -7,6 +7,8 @@ import {
     TemplateNotFoundError,
     DuplicatePedaLevelError,
     SystemTemplateError,
+    AttachmentNotFoundError,
+    TooManyAttachmentsError,
 } from '../../services/MailTemplateService';
 import { CommercialSignatureService } from '../../services/CommercialSignatureService';
 import { MailTemplateScope, PedaLevel, isPedaLevel, isMailThemeColor } from '../../types/mailTemplate.types';
@@ -43,6 +45,14 @@ function handleError(err: unknown, res: Response): void {
     }
     if (err instanceof SystemTemplateError) {
         res.status(403).json({ error: 'Ce modèle système ne peut pas être supprimé' });
+        return;
+    }
+    if (err instanceof AttachmentNotFoundError) {
+        res.status(404).json({ error: 'Pièce jointe introuvable' });
+        return;
+    }
+    if (err instanceof TooManyAttachmentsError) {
+        res.status(409).json({ error: err.message });
         return;
     }
     if (err instanceof GoogleNotConnectedError) {
@@ -132,20 +142,22 @@ export async function deleteTemplate(req: AuthRequest, res: Response): Promise<v
     }
 }
 
-// ── Pièce jointe ───────────────────────────────────────────────────────────
-export async function uploadAttachment(req: AuthRequest, res: Response): Promise<void> {
-    const file = (req as AuthRequest & { file?: Express.Multer.File }).file;
-    if (!file) {
+// ── Pièces jointes ─────────────────────────────────────────────────────────
+export async function uploadAttachments(req: AuthRequest, res: Response): Promise<void> {
+    const files = (req as AuthRequest & { files?: Express.Multer.File[] }).files;
+    if (!files?.length) {
         res.status(400).json({ error: 'Aucun fichier fourni' });
         return;
     }
     try {
-        const template = await service.setAttachment(
+        const template = await service.addAttachments(
             Number(req.user.id),
             req.params.id as string,
-            file.originalname,
-            file.mimetype || 'application/octet-stream',
-            file.buffer,
+            files.map((file) => ({
+                filename: file.originalname,
+                contentType: file.mimetype || 'application/octet-stream',
+                content: file.buffer,
+            })),
         );
         res.json({ template });
     } catch (err) {
@@ -155,18 +167,22 @@ export async function uploadAttachment(req: AuthRequest, res: Response): Promise
 
 export async function deleteAttachment(req: AuthRequest, res: Response): Promise<void> {
     try {
-        const template = await service.removeAttachment(Number(req.user.id), req.params.id as string);
+        const template = await service.removeAttachment(
+            Number(req.user.id),
+            req.params.id as string,
+            req.params.attachmentId as string,
+        );
         res.json({ template });
     } catch (err) {
         handleError(err, res);
     }
 }
 
-/** Renvoie le fichier original (décompressé, base64) pour l'attacher à un envoi. */
-export async function resolveAttachment(req: AuthRequest, res: Response): Promise<void> {
+/** Renvoie les fichiers originaux (décompressés, base64) pour les attacher à un envoi. */
+export async function resolveAttachments(req: AuthRequest, res: Response): Promise<void> {
     try {
-        const attachment = await service.resolveAttachment(Number(req.user.id), req.params.id as string);
-        res.json({ attachment });
+        const attachments = await service.resolveAttachments(Number(req.user.id), req.params.id as string);
+        res.json({ attachments });
     } catch (err) {
         handleError(err, res);
     }

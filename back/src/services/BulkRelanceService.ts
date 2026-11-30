@@ -50,11 +50,11 @@ export class BulkRelanceService {
             }
 
             let attachments: { filename: string; contentType: string; content: string }[] | undefined;
-            if (template.attachment) {
+            if (template.attachments.length > 0) {
                 try {
-                    attachments = [await this.mailTemplateService.resolveAttachment(userId, options.templateId)];
+                    attachments = await this.mailTemplateService.resolveAttachments(userId, options.templateId);
                 } catch (err) {
-                    logger.error({ err, templateId: options.templateId }, '[bulk-relance] attachment resolve failed');
+                    logger.error({ err, templateId: options.templateId }, '[bulk-relance] attachments resolve failed');
                 }
             }
 

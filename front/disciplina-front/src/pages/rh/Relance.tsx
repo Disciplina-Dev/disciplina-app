@@ -371,7 +371,7 @@ export default function Relance() {
             <div className="flex flex-col gap-1">
               <span className="text-xs text-[var(--ds-text-subtle)]">
                 Objet : <strong className="text-[var(--ds-text-muted)]">{selectedTemplate.subject}</strong>
-                {selectedTemplate.attachment ? ` · PJ : ${selectedTemplate.attachment.filename}` : ''}
+                {selectedTemplate.attachments.length > 0 ? ` · PJ : ${selectedTemplate.attachments.map((a) => a.filename).join(', ')}` : ''}
               </span>
               <div
                 className="prose prose-sm max-w-none text-[var(--ds-text-muted)] line-clamp-4"

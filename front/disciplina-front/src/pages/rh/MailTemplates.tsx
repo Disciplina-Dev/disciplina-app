@@ -49,17 +49,20 @@ interface FormState {
   pedaLevel: PedaLevel | ''
   // Couleur de cadre hex appliquée à l'envoi ; null = pas d'enveloppe.
   theme: string | null
-  // PJ déjà stockée sur Drive (métadonnées) ; null si aucune ou supprimée.
-  existingAttachment: { filename: string; contentType: string } | null
-  // Nouveau fichier à uploader (remplace l'existant) ; null sinon.
-  newFile: File | null
-  removeExisting: boolean
+  // PJ déjà stockées sur Drive (métadonnées) ; on retire par id.
+  existingAttachments: { id: string; filename: string; contentType: string }[]
+  // Nouveaux fichiers à uploader (ajoutés aux existantes) ; [] sinon.
+  newFiles: File[]
+  // Ids des PJ existantes à supprimer à l'enregistrement.
+  removedAttachmentIds: string[]
 }
 
-const EMPTY_FORM: FormState = { name: '', subject: '', body: '', pedaLevel: '', theme: null, existingAttachment: null, newFile: null, removeExisting: false }
+const EMPTY_FORM: FormState = { name: '', subject: '', body: '', pedaLevel: '', theme: null, existingAttachments: [], newFiles: [], removedAttachmentIds: [] }
 
 // Le fichier est zippé côté serveur puis stocké sur Drive — on tolère des PJ plus lourdes que l'ancien localStorage.
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+// Miroir de MAX_TEMPLATE_ATTACHMENTS (back/src/services/MailTemplateService.ts).
+const MAX_ATTACHMENTS = 10
 
 // Variables remplacées à l'envoi du mail de confirmation (cf. back/src/rest/booking/service.ts).
 const TEMPLATE_VARS: { token: string; label: string; example: string; date?: boolean }[] = [
@@ -169,7 +172,7 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
   }
 
   function openEdit(t: MailTemplate) {
-    setForm({ name: t.name, subject: t.subject, body: t.body, pedaLevel: t.pedaLevel ?? '', theme: t.theme ?? null, existingAttachment: t.attachment, newFile: null, removeExisting: false })
+    setForm({ name: t.name, subject: t.subject, body: t.body, pedaLevel: t.pedaLevel ?? '', theme: t.theme ?? null, existingAttachments: t.attachments, newFiles: [], removedAttachmentIds: [] })
     setEditing(t)
     setError(null)
   }
@@ -187,18 +190,37 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
       .map((t) => t.pedaLevel as PedaLevel),
   )
 
-  function handleAttachmentFile(file: File | undefined) {
-    if (!file) return
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      setError('Pièce jointe trop lourde (max 10 Mo).')
+  function handleAttachmentFiles(files: FileList | null) {
+    if (!files || files.length === 0) return
+    const incoming = Array.from(files)
+    const tooBig = incoming.find((f) => f.size > MAX_ATTACHMENT_BYTES)
+    if (tooBig) {
+      setError(`« ${tooBig.name} » dépasse la limite de 10 Mo.`)
       return
     }
-    setForm((f) => ({ ...f, newFile: file, removeExisting: false }))
-    setError(null)
+    const remaining = MAX_ATTACHMENTS - form.existingAttachments.length - form.newFiles.length
+    if (remaining <= 0) {
+      setError(`Maximum ${MAX_ATTACHMENTS} pièces jointes par modèle.`)
+      return
+    }
+    if (incoming.length > remaining) {
+      setError(`Maximum ${MAX_ATTACHMENTS} pièces jointes par modèle : ${remaining} fichier(s) ajouté(s).`)
+    } else {
+      setError(null)
+    }
+    setForm((f) => ({ ...f, newFiles: [...f.newFiles, ...incoming.slice(0, remaining)] }))
   }
 
-  function clearAttachment() {
-    setForm((f) => ({ ...f, newFile: null, existingAttachment: null, removeExisting: true }))
+  function removeNewFile(index: number) {
+    setForm((f) => ({ ...f, newFiles: f.newFiles.filter((_, i) => i !== index) }))
+  }
+
+  function removeExistingAttachment(attachmentId: string) {
+    setForm((f) => ({
+      ...f,
+      existingAttachments: f.existingAttachments.filter((a) => a.id !== attachmentId),
+      removedAttachmentIds: [...f.removedAttachmentIds, attachmentId],
+    }))
   }
 
   function closeForm() {
@@ -223,9 +245,9 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
         theme: form.theme,
       }
       if (editing === 'new') {
-        await add(data, form.newFile)
+        await add(data, form.newFiles)
       } else if (editing) {
-        await update(editing.id, data, form.newFile, form.removeExisting && !form.newFile)
+        await update(editing.id, data, form.newFiles, form.removedAttachmentIds)
       }
       closeForm()
     } catch (e: any) {
@@ -234,8 +256,6 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
       setSaving(false)
     }
   }
-
-  const attachmentLabel = form.newFile?.name ?? form.existingAttachment?.filename ?? null
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 flex flex-col gap-8">
@@ -415,21 +435,39 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-medium text-[var(--ds-text-muted)]">Pièce jointe (optionnelle)</label>
-              {attachmentLabel ? (
-                <div className="flex items-center gap-2 rounded-[10px] border border-[var(--ds-border)] px-4 py-2.5">
+              <label className="text-sm font-medium text-[var(--ds-text-muted)]">Pièces jointes (optionnelles)</label>
+              {form.existingAttachments.map((a) => (
+                <div key={a.id} className="flex items-center gap-2 rounded-[10px] border border-[var(--ds-border)] px-4 py-2.5">
                   <IconAttachment width={15} height={15} className="text-[var(--ds-text-subtle)] shrink-0" />
-                  <span className="text-sm text-[var(--ds-text-muted)] flex-1 truncate">{attachmentLabel}</span>
-                  {form.newFile && <span className="text-[11px] text-purple shrink-0">nouveau</span>}
-                  <button onClick={clearAttachment} className="text-[var(--ds-text-subtle)] hover:text-[var(--ds-danger)] transition-colors">
+                  <span className="text-sm text-[var(--ds-text-muted)] flex-1 truncate">{a.filename}</span>
+                  <button onClick={() => removeExistingAttachment(a.id)} className="text-[var(--ds-text-subtle)] hover:text-[var(--ds-danger)] transition-colors">
                     <IconTrash width={15} height={15} />
                   </button>
                 </div>
-              ) : (
+              ))}
+              {form.newFiles.map((file, i) => (
+                <div key={`${file.name}-${i}`} className="flex items-center gap-2 rounded-[10px] border border-[var(--ds-border)] px-4 py-2.5">
+                  <IconAttachment width={15} height={15} className="text-[var(--ds-text-subtle)] shrink-0" />
+                  <span className="text-sm text-[var(--ds-text-muted)] flex-1 truncate">{file.name}</span>
+                  <span className="text-[11px] text-purple shrink-0">nouveau</span>
+                  <button onClick={() => removeNewFile(i)} className="text-[var(--ds-text-subtle)] hover:text-[var(--ds-danger)] transition-colors">
+                    <IconTrash width={15} height={15} />
+                  </button>
+                </div>
+              ))}
+              {form.existingAttachments.length + form.newFiles.length < MAX_ATTACHMENTS && (
                 <label className="flex items-center gap-2 cursor-pointer rounded-[10px] border border-dashed border-[var(--ds-border)] px-4 py-2.5 text-sm text-[var(--ds-text-subtle)] hover:border-blue hover:text-blue transition-colors">
                   <IconAttachment width={15} height={15} />
-                  Joindre un document au modèle (max 10 Mo)
-                  <input type="file" className="hidden" onChange={(e) => handleAttachmentFile(e.target.files?.[0])} />
+                  Joindre un ou plusieurs documents (max 10 Mo chacun)
+                  <input
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      handleAttachmentFiles(e.target.files)
+                      e.target.value = ''
+                    }}
+                  />
                 </label>
               )}
             </div>
@@ -519,10 +557,10 @@ export default function MailTemplates({ scope = 'rh' }: { scope?: MailTemplatesS
                   className="text-xs text-[var(--ds-text-subtle)] line-clamp-2"
                   dangerouslySetInnerHTML={{ __html: cleanHtml(t.body) }}
                 />
-                {t.attachment && (
+                {t.attachments.length > 0 && (
                   <span className="flex items-center gap-1.5 text-xs text-[var(--ds-text-subtle)]">
                     <IconAttachment width={12} height={12} />
-                    {t.attachment.filename}
+                    {t.attachments.map((a) => a.filename).join(', ')}
                   </span>
                 )}
               </div>
