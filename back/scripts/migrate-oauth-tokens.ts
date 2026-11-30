@@ -13,10 +13,12 @@
  * 5. Updates the database
  *
  * Usage:
- *   npm run build
- *   OLD_OAUTH_ENCRYPTION_KEY="7325fd3fc113dc0034d98ee93eb9a50fc4c71d2798c819bc4e3f7e7e2fb7a940" \
- *   OAUTH_ENCRYPTION_KEY="<new-key>" \
- *   node dist/scripts/migrate-oauth-tokens.js
+ *   Prod (repo root, cf. HOWTODEPLOY.md § Running back/scripts in production) :
+ *   docker compose -f docker-compose.yaml -f docker-compose.prod.yaml --profile tools \
+ *     run --rm --build \
+ *     -e OLD_OAUTH_ENCRYPTION_KEY="7325fd3fc113dc0034d98ee93eb9a50fc4c71d2798c819bc4e3f7e7e2fb7a940" \
+ *     -e OAUTH_ENCRYPTION_KEY="<new-key>" \
+ *     back-tools npx ts-node scripts/migrate-oauth-tokens.ts
  */
 
 import mysql from 'mysql2/promise';
