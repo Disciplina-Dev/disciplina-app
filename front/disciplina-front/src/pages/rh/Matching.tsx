@@ -650,8 +650,8 @@ function JobDetailsSection({
 
   return (
     <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-5 shadow-sm">
-      <div className="flex items-start justify-between gap-3 mb-4">
-        <div className="flex items-start gap-3">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-light text-blue">
             <IconCompany width={20} height={20} />
           </div>
@@ -669,7 +669,7 @@ function JobDetailsSection({
             </span>
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <div
             className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 py-2 shadow-sm"
             title="Changer le statut de l'offre — « Automatique » suit le statut de l'analyse de besoin"
@@ -2599,8 +2599,8 @@ function AbHeader({
   }
 
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="flex items-start gap-3">
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
         <button
           onClick={onBack}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--ds-text-subtle)] transition-colors hover:bg-[var(--ds-surface-sunken)] hover:text-[var(--ds-text-muted)]"
@@ -2610,7 +2610,7 @@ function AbHeader({
         </button>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-semibold text-[var(--ds-text)]">{info?.name ?? fallbackName ?? 'Analyse de besoin'}</h1>
+            <h1 className="min-w-0 truncate text-lg font-semibold text-[var(--ds-text)]">{info?.name ?? fallbackName ?? 'Analyse de besoin'}</h1>
             {ab && (() => {
               const badge = abStatusBadge(ab.status, ab.isVisibleInMatching)
               return (
@@ -2666,7 +2666,7 @@ function AbHeader({
         </div>
       </div>
       {ab && (
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           {isAbArchivedOnDrive(ab.status) && (
             <a
               href={needsAnalysisAbDriveUrl(ab.id)}

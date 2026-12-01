@@ -309,12 +309,12 @@ export default function SendToCompanyModal({ job, candidates, onClose, onSubmit 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-[var(--ds-surface)] shadow-xl">
-        <div className="flex items-center justify-between border-b border-[var(--ds-border)] p-5">
-          <div>
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border)] p-5">
+          <div className="min-w-0 flex-1">
             <h2 className="text-base font-bold text-[var(--ds-text)]">Proposer les candidats à l'entreprise</h2>
-            <p className="text-xs text-[var(--ds-text-subtle)] mt-0.5">{job.companyName}</p>
+            <p className="truncate text-xs text-[var(--ds-text-subtle)] mt-0.5" title={job.companyName}>{job.companyName}</p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)]">
+          <button onClick={onClose} className="shrink-0 rounded-lg p-1 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)]">
             <IconClose width={18} height={18} />
           </button>
         </div>
