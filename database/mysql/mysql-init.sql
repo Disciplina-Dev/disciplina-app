@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS `booking_settings` (
   `proposition_body` text DEFAULT NULL,
   `postpone_subject` varchar(255) DEFAULT NULL,
   `postpone_body` text DEFAULT NULL,
+  -- Calendrier cible des rendez-vous réservés (NULL = agenda principal).
+  `calendar_id` varchar(191) DEFAULT NULL,
   PRIMARY KEY (`user_id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `slug` (`slug`),
   CONSTRAINT `fk_booking_settings_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
@@ -155,6 +157,7 @@ CREATE TABLE IF NOT EXISTS `calendar_slot_occupations` (
   `label` varchar(255) NOT NULL DEFAULT '',
   `source` enum('CALENDAR','PUBLIC_BOOKING','EXTERNAL_INTERVIEW') NOT NULL DEFAULT 'CALENDAR',
   `source_event_id` varchar(255) DEFAULT NULL,
+  `source_calendar_id` varchar(191) NOT NULL DEFAULT 'primary',
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `uniq_calendar_slot_occupations_owner_start` (`owner_user_id`,`start_at`),
@@ -173,8 +176,12 @@ CREATE TABLE IF NOT EXISTS `user_calendar_sources` (
   `calendar_id` varchar(191) NOT NULL,
   `label` varchar(255) NOT NULL,
   `color` varchar(32) DEFAULT NULL,
+  `access_role` varchar(16) NOT NULL DEFAULT 'owner',
+  -- Clé opaque des liens de réservation (`?cal=…`) : jamais l'id Google dans l'URL.
+  `share_key` varchar(12) DEFAULT NULL,
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`user_id`,`calendar_id`) /*T![clustered_index] CLUSTERED */,
+  UNIQUE KEY `uniq_user_calendar_sources_share_key` (`share_key`),
   CONSTRAINT `fk_user_calendar_sources_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 

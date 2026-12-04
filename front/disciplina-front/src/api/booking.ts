@@ -21,6 +21,8 @@ export interface BookingSettings {
   propositionBody: string | null;
   postponeSubject: string | null;
   postponeBody: string | null;
+  /** Calendrier Google cible des rendez-vous réservés (null = agenda principal). */
+  calendarId: string | null;
 }
 
 export type BookingSettingsPatch = Partial<Omit<BookingSettings, 'userId' | 'slug'>>;
@@ -152,13 +154,17 @@ export interface BookingGuest {
 
 export async function createBooking(
   slug: string,
-  payload: { start: string } & BookingGuest,
+  payload: { start: string; calendarKey?: string } & BookingGuest,
 ): Promise<Slot> {
   const res = await bookFetch(`/public/${slug}/book`, { method: 'POST', body: JSON.stringify(payload) });
   return ((await res.json()) as { booked: Slot }).booked;
 }
 
-/** URL publique partageable de la page de réservation. */
-export function bookingPublicUrl(slug: string): string {
-  return `${window.location.origin}/booking/${slug}`;
+/**
+ * URL publique partageable de la page de réservation. `calendarKey` (optionnel)
+ * fait poser le rendez-vous sur un calendrier secondaire de l'hôte (`?cal=…`).
+ */
+export function bookingPublicUrl(slug: string, calendarKey?: string): string {
+  const base = `${window.location.origin}/booking/${slug}`;
+  return calendarKey ? `${base}?cal=${encodeURIComponent(calendarKey)}` : base;
 }

@@ -1,17 +1,35 @@
 import { CalendarEvent, CalendarSummary, GoogleCalendarService } from '../external/google/calendar.service';
-import { UserCalendarSource, UserCalendarSourceRepository } from '../repositories/mysql/UserCalendarSourceRepository';
+import { logger } from '../external/logger';
+import {
+    UserCalendarSource,
+    UserCalendarSourceRepository,
+    newCalendarShareKey,
+} from '../repositories/mysql/UserCalendarSourceRepository';
 
 /** Nombre maximum de calendriers liés par utilisateur (borne le fan-out Google). */
 export const MAX_LINKED_CALENDARS = 10;
 
 /** Calendrier lié tel qu'exposé à l'API (pas d'id utilisateur : c'est le sien). */
-export type LinkedCalendar = Pick<UserCalendarSource, 'calendarId' | 'label' | 'color'>;
+export type LinkedCalendar = Pick<UserCalendarSource, 'calendarId' | 'label' | 'color' | 'accessRole' | 'shareKey'>;
 
 export class LinkedCalendarNotFoundError extends Error {}
 export class LinkedCalendarLimitError extends Error {}
+/** Calendrier partagé en lecture seule côté Google : un créneau ne peut pas y être posé. */
+export class LinkedCalendarReadOnlyError extends Error {}
+
+/** Seuls `owner` et `writer` autorisent l'écriture (création / modification d'événement). */
+export function isWritableCalendarRole(accessRole: string): boolean {
+    return accessRole === 'owner' || accessRole === 'writer';
+}
 
 function toLinkedCalendar(source: UserCalendarSource): LinkedCalendar {
-    return { calendarId: source.calendarId, label: source.label, color: source.color };
+    return {
+        calendarId: source.calendarId,
+        label: source.label,
+        color: source.color,
+        accessRole: source.accessRole,
+        shareKey: source.shareKey,
+    };
 }
 
 /**
@@ -19,9 +37,8 @@ function toLinkedCalendar(source: UserCalendarSource): LinkedCalendar {
  *
  * Le calendrier principal reste toujours affiché ; ces liaisons ajoutent des
  * calendriers supplémentaires du **même compte Google** (calendrier secondaire
- * possédé, ou partagé avec le compte / une de ses adresses alias). Ils sont
- * exposés en **lecture seule** : toutes les écritures de l'agenda visent
- * `primary`.
+ * possédé, ou partagé avec le compte / une de ses adresses alias). Ils peuvent
+ * recevoir des créneaux quand Google en donne le droit (`owner`/`writer`).
  */
 export class LinkedCalendarService {
     private repo = new UserCalendarSourceRepository();
@@ -54,6 +71,8 @@ export class LinkedCalendarService {
             calendarId,
             label: calendar.summary,
             color: calendar.color,
+            accessRole: calendar.accessRole,
+            shareKey: current.find((row) => row.calendarId === calendarId)?.shareKey ?? newCalendarShareKey(),
         };
         await this.repo.upsert(source);
         return toLinkedCalendar(source);
@@ -72,6 +91,33 @@ export class LinkedCalendarService {
         return (await this.repo.findByUserId(userId)).map((source) => source.calendarId);
     }
 
+    /**
+     * Calendrier cible d'une écriture : `primary` (défaut) ou un calendrier lié
+     * **modifiable** de l'utilisateur. Renvoie null si l'id n'est pas lié.
+     */
+    async resolveWritable(userId: number, calendarId: string | undefined): Promise<string | null> {
+        const requested = calendarId && calendarId.trim() ? calendarId.trim() : 'primary';
+        if (requested === 'primary') return 'primary';
+        const source = (await this.repo.findByUserId(userId)).find((row) => row.calendarId === requested);
+        if (!source) return null;
+        if (!isWritableCalendarRole(source.accessRole)) {
+            throw new LinkedCalendarReadOnlyError(
+                'Ce calendrier est partagé en lecture seule : impossible d’y poser un créneau',
+            );
+        }
+        return source.calendarId;
+    }
+
+    /** Calendrier cible d'un lien de réservation public (`?cal=<shareKey>`), ou `primary`. */
+    async resolveSharedTarget(userId: number, shareKey: string | undefined): Promise<string> {
+        const key = shareKey?.trim();
+        if (!key) return 'primary';
+        const source = await this.repo.findByShareKey(userId, key);
+        if (!source) return 'primary';
+        if (!isWritableCalendarRole(source.accessRole)) return 'primary';
+        return source.calendarId;
+    }
+
     /** Récupère les événements d'un calendrier lié ; une liaison devenue invalide est ignorée. */
     async listEvents(
         calendar: GoogleCalendarService,
@@ -86,5 +132,27 @@ export class LinkedCalendarService {
             onError(error, calendarId);
             return [];
         }
+    }
+
+    /**
+     * Comme `listEvents`, mais pour les calendriers d'un utilisateur : les
+     * erreurs sont journalisées et un calendrier en échec ne casse pas les
+     * autres (agenda, KPI).
+     */
+    async listEventsForUser(
+        calendar: GoogleCalendarService,
+        userId: number,
+        timeMin: string,
+        timeMax: string,
+    ): Promise<CalendarEvent[]> {
+        const sources = await this.list(userId);
+        const batches = await Promise.all(
+            sources.map((source) =>
+                this.listEvents(calendar, source.calendarId, timeMin, timeMax, (err, calendarId) => {
+                    logger.warn({ err, userId, calendarId }, 'Linked Google calendar unavailable, skipping its events');
+                }),
+            ),
+        );
+        return batches.flat();
     }
 }

@@ -37,6 +37,8 @@ export interface CalendarEvent {
    * l'agenda mais ne s'édite pas depuis ici (la présence reste modifiable).
    */
   isOccupation?: boolean;
+  /** Calendrier Google de l'événement d'origine d'un créneau occupé. */
+  sourceCalendarId?: string;
   /** RH dont l'entretien occupe le créneau (absent pour ses propres créneaux). */
   occupationOwnerName?: string;
   /** RH propriétaire de l'entretien occupant le créneau (cible des actions de présence). */
@@ -95,11 +97,15 @@ export interface CalendarUser {
   sources?: CalendarSource[];
 }
 
-/** Calendrier Google secondaire lié à l'agenda interne (lecture seule). */
+/** Calendrier Google secondaire lié à l'agenda interne. */
 export interface CalendarSource {
   calendarId: string;
   label: string;
   color: string | null;
+  /** `owner`/`writer` = peut recevoir des créneaux ; `reader` = affichage seul. */
+  accessRole: string;
+  /** Clé opaque des liens de réservation (`?cal=…`). */
+  shareKey: string;
 }
 
 /** Entrée de `calendarList.list` : un calendrier du compte Google connecté. */
@@ -147,28 +153,35 @@ export async function fetchCalendarEvents(
   return data.events;
 }
 
-/** `?userId=` cible l'agenda d'un autre RH/responsable (défaut : le sien). */
-function ownerQuery(ownerId?: number): string {
-  return ownerId != null ? `?userId=${ownerId}` : '';
+/**
+ * `?userId=` cible l'agenda d'un autre RH/responsable (défaut : le sien) ;
+ * `?calendarId=` cible un calendrier secondaire lié (défaut : principal).
+ */
+function ownerQuery(ownerId?: number, calendarId?: string): string {
+  const params = new URLSearchParams();
+  if (ownerId != null) params.set('userId', String(ownerId));
+  if (calendarId && calendarId !== 'primary') params.set('calendarId', calendarId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
 }
 
-export async function createCalendarEvent(input: CalendarEventInput, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events${ownerQuery(ownerId)}`, { method: 'POST', body: JSON.stringify(input) });
+export async function createCalendarEvent(input: CalendarEventInput, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events${ownerQuery(ownerId, calendarId)}`, { method: 'POST', body: JSON.stringify(input) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
-export async function updateCalendarEvent(id: string, input: CalendarEventInput, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify(input) });
+export async function updateCalendarEvent(id: string, input: CalendarEventInput, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify(input) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
-export async function deleteCalendarEvent(id: string, ownerId?: number): Promise<void> {
-  await calFetch(`/events/${id}${ownerQuery(ownerId)}`, { method: 'DELETE' });
+export async function deleteCalendarEvent(id: string, ownerId?: number, calendarId?: string): Promise<void> {
+  await calFetch(`/events/${id}${ownerQuery(ownerId, calendarId)}`, { method: 'DELETE' });
 }
 
 /** Marque la présence de l'invité. 'noshow' déclenche un mail de relance avec le lien de réservation. */
-export async function setEventAttendance(id: string, status: Attendance, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}/attendance${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+export async function setEventAttendance(id: string, status: Attendance, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}/attendance${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
@@ -176,8 +189,8 @@ export async function setEventAttendance(id: string, status: Attendance, ownerId
  * « Reporté » d'un entretien : déplace le créneau à la nouvelle date/heure (`start`/`end`
  * ISO) puis le marque reporté côté serveur.
  */
-export async function reportCalendarEvent(id: string, start: string, end: string, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}/report${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ start, end }) });
+export async function reportCalendarEvent(id: string, start: string, end: string, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}/report${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify({ start, end }) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 

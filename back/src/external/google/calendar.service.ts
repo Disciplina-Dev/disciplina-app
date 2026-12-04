@@ -169,9 +169,14 @@ export class GoogleCalendarService {
      * exactement, du plus ancien au plus récent. Sert au dédoublonnage KPI : un seul
      * rendez-vous compté par candidat (le premier).
      */
-    async listEventsByAttendeeEmail(email: string, timeMin: string, timeMax: string): Promise<CalendarEvent[]> {
+    async listEventsByAttendeeEmail(
+        email: string,
+        timeMin: string,
+        timeMax: string,
+        calendarId = 'primary',
+    ): Promise<CalendarEvent[]> {
         const response = await this.calendar.events.list({
-            calendarId: 'primary',
+            calendarId,
             timeMin,
             timeMax,
             singleEvents: true,
@@ -180,16 +185,20 @@ export class GoogleCalendarService {
             maxResults: 50,
         });
 
-        return (response.data.items ?? []).map((event) => toCalendarEvent(event));
+        return (response.data.items ?? []).map((event) => toCalendarEvent(event, calendarId));
     }
 
-    async createEvent(input: CalendarEventInput, sendUpdates: 'all' | 'none' = 'none'): Promise<CalendarEvent> {
+    async createEvent(
+        input: CalendarEventInput,
+        sendUpdates: 'all' | 'none' = 'none',
+        calendarId = 'primary',
+    ): Promise<CalendarEvent> {
         const response = await this.calendar.events.insert({
-            calendarId: 'primary',
+            calendarId,
             sendUpdates,
             requestBody: toRequestBody(input),
         });
-        return toCalendarEvent(response.data);
+        return toCalendarEvent(response.data, calendarId);
     }
 
     /**
@@ -217,32 +226,32 @@ export class GoogleCalendarService {
         return busy;
     }
 
-    async updateEvent(eventId: string, input: CalendarEventInput): Promise<CalendarEvent> {
+    async updateEvent(eventId: string, input: CalendarEventInput, calendarId = 'primary'): Promise<CalendarEvent> {
         const response = await this.calendar.events.patch({
-            calendarId: 'primary',
+            calendarId,
             eventId,
             requestBody: toRequestBody(input),
         });
-        return toCalendarEvent(response.data);
+        return toCalendarEvent(response.data, calendarId);
     }
 
-    async deleteEvent(eventId: string): Promise<void> {
-        await this.calendar.events.delete({ calendarId: 'primary', eventId });
+    async deleteEvent(eventId: string, calendarId = 'primary'): Promise<void> {
+        await this.calendar.events.delete({ calendarId, eventId });
     }
 
-    async getEvent(eventId: string): Promise<CalendarEvent> {
-        const response = await this.calendar.events.get({ calendarId: 'primary', eventId });
-        return toCalendarEvent(response.data);
+    async getEvent(eventId: string, calendarId = 'primary'): Promise<CalendarEvent> {
+        const response = await this.calendar.events.get({ calendarId, eventId });
+        return toCalendarEvent(response.data, calendarId);
     }
 
     /** Patche uniquement le statut de présence (sans toucher aux autres champs). */
-    async setAttendance(eventId: string, attendance: Attendance): Promise<CalendarEvent> {
+    async setAttendance(eventId: string, attendance: Attendance, calendarId = 'primary'): Promise<CalendarEvent> {
         const response = await this.calendar.events.patch({
-            calendarId: 'primary',
+            calendarId,
             eventId,
             requestBody: { extendedProperties: { private: { [ATTENDANCE_KEY]: attendance } } },
         });
-        return toCalendarEvent(response.data);
+        return toCalendarEvent(response.data, calendarId);
     }
 }
 

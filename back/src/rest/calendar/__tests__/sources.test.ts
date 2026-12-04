@@ -11,6 +11,10 @@ import {
 import { UserCalendarSourceRepository } from '../../../repositories/mysql/UserCalendarSourceRepository';
 import { BookingService } from '../../booking/service';
 import type { BookingSettings } from '../../booking/repository';
+import { LinkedCalendarService } from '../../../services/LinkedCalendarService';
+import { RhKpiService } from '../../../services/RhKpiService';
+import { GoogleGmailService } from '../../../external/google/gmail.service';
+import { SlotOccupationRepository } from '../../../repositories/mysql/SlotOccupationRepository';
 
 const API = `http://localhost:${env.API_PORT}/api/calendar`;
 const suffix = `cal-src-${Date.now()}`;
@@ -44,6 +48,21 @@ function mockEvents(byCalendar: Record<string, CalendarEvent[]>): void {
         async (_timeMin, _timeMax, calendarId = 'primary') =>
             (byCalendar[calendarId] ?? []).map((event) => ({ ...event, calendarId })),
     );
+}
+
+/** Lien stocké tel qu'il serait créé par `POST /sources`. */
+function linkedSource(
+    userId: number,
+    overrides: Partial<{ calendarId: string; accessRole: string; shareKey: string }> = {},
+) {
+    return {
+        userId,
+        calendarId: overrides.calendarId ?? RECRUTEMENT_CALENDAR.id,
+        label: 'Recrutement',
+        color: '#60207E',
+        accessRole: overrides.accessRole ?? 'owner',
+        shareKey: overrides.shareKey ?? `key${Math.random().toString(16).slice(2, 11)}`,
+    };
 }
 
 async function seedUser(
@@ -149,12 +168,13 @@ describe('/api/calendar — calendriers Google liés (#1288)', () => {
             body: JSON.stringify({ calendarId: RECRUTEMENT_CALENDAR.id }),
         });
         expect(linked.status).toBe(201);
-        expect(await sourceRepo.findByUserId(auth.id)).toEqual([
+        expect(await sourceRepo.findByUserId(auth.id)).toMatchObject([
             {
                 userId: auth.id,
                 calendarId: RECRUTEMENT_CALENDAR.id,
                 label: 'Recrutement',
                 color: '#60207E',
+                accessRole: 'owner',
             },
         ]);
 
@@ -182,12 +202,12 @@ describe('/api/calendar — calendriers Google liés (#1288)', () => {
     it('refuse de lier plus de 10 calendriers', async () => {
         const auth = await seedUser({ oauth: true });
         for (let i = 0; i < 10; i += 1) {
-            await sourceRepo.upsert({
-                userId: auth.id,
-                calendarId: `cal-${i}@test.local`,
-                label: `Cal ${i}`,
-                color: null,
-            });
+            await sourceRepo.upsert(
+                linkedSource(auth.id, {
+                    calendarId: `cal-${i}@test.local`,
+                    shareKey: `limit${i}key`,
+                }),
+            );
         }
         mockCalendars([PRIMARY_CALENDAR, RECRUTEMENT_CALENDAR]);
 
@@ -203,12 +223,7 @@ describe('/api/calendar — calendriers Google liés (#1288)', () => {
     it('fusionne les événements du calendrier lié pour soi, sans doublon iCalUID, et pas pour les collègues', async () => {
         const auth = await seedUser({ oauth: true, permission: 'RESPONSABLE' });
         const colleague = await seedUser({ oauth: true });
-        await sourceRepo.upsert({
-            userId: auth.id,
-            calendarId: RECRUTEMENT_CALENDAR.id,
-            label: 'Recrutement',
-            color: '#60207E',
-        });
+        await sourceRepo.upsert(linkedSource(auth.id));
 
         const invitation = event({ id: 'evt-primary', summary: 'Entretien — Alice', iCalUID: 'uid-1@google' });
         const linkedDuplicate = event({ id: 'evt-linked-dup', summary: 'Entretien — Alice', iCalUID: 'uid-1@google' });
@@ -244,29 +259,206 @@ describe('/api/calendar — calendriers Google liés (#1288)', () => {
         expect(listEventsSpy.mock.calls.every((call) => (call[2] ?? 'primary') === 'primary')).toBe(true);
     });
 
-    it('refuse les écritures visant un calendrier lié', async () => {
+    it('refuse une écriture sur un calendrier non lié', async () => {
         const auth = await seedUser({ oauth: true });
         mockEvents({ primary: [event({ id: 'evt-primary' })] });
 
         const res = await fetch(
-            `${API}/events/evt-primary/attendance?calendarId=${encodeURIComponent(RECRUTEMENT_CALENDAR.id)}`,
+            `${API}/events/evt-primary/attendance?calendarId=${encodeURIComponent('pas-lie@test.local')}`,
             {
                 method: 'PATCH',
                 headers: headers(auth, true),
                 body: JSON.stringify({ status: 'arrived' }),
             },
         );
+        expect(res.status).toBe(403);
+    });
+
+    it('refuse une écriture sur un calendrier partagé en lecture seule', async () => {
+        const auth = await seedUser({ oauth: true });
+        await sourceRepo.upsert(linkedSource(auth.id, { accessRole: 'reader' }));
+        mockEvents({ primary: [event({ id: 'evt-primary' })] });
+
+        const create = await fetch(`${API}/events?calendarId=${encodeURIComponent(RECRUTEMENT_CALENDAR.id)}`, {
+            method: 'POST',
+            headers: headers(auth, true),
+            body: JSON.stringify({
+                summary: 'Entretien',
+                start: '2026-06-10T09:00:00Z',
+                end: '2026-06-10T09:30:00Z',
+            }),
+        });
+        expect(create.status).toBe(409);
+    });
+
+    it('crée et modifie un créneau dans le calendrier lié demandé', async () => {
+        const auth = await seedUser({ oauth: true });
+        await sourceRepo.upsert(linkedSource(auth.id));
+        const create = vi
+            .spyOn(GoogleCalendarService.prototype, 'createEvent')
+            .mockImplementation(async (input, _sendUpdates, calendarId = 'primary') => ({
+                id: 'evt-new',
+                summary: input.summary,
+                start: input.start,
+                end: input.end,
+                allDay: false,
+                calendarId,
+            }));
+        const get = vi
+            .spyOn(GoogleCalendarService.prototype, 'getEvent')
+            .mockImplementation(async (id, calendarId = 'primary') => ({
+                ...event({ id }),
+                calendarId,
+            }));
+        const attendance = vi
+            .spyOn(GoogleCalendarService.prototype, 'setAttendance')
+            .mockImplementation(async (id, status, calendarId = 'primary') => ({
+                ...event({ id }),
+                attendance: status,
+                calendarId,
+            }));
+
+        const created = await fetch(`${API}/events?calendarId=${encodeURIComponent(RECRUTEMENT_CALENDAR.id)}`, {
+            method: 'POST',
+            headers: headers(auth, true),
+            body: JSON.stringify({
+                summary: 'Entretien — Alice',
+                start: '2026-06-10T09:00:00Z',
+                end: '2026-06-10T09:30:00Z',
+            }),
+        });
+        expect(created.status).toBe(201);
+        expect(create.mock.calls[0][2]).toBe(RECRUTEMENT_CALENDAR.id);
+        expect(((await created.json()) as { event: CalendarEvent }).event.calendarId).toBe(RECRUTEMENT_CALENDAR.id);
+
+        const marked = await fetch(
+            `${API}/events/evt-new/attendance?calendarId=${encodeURIComponent(RECRUTEMENT_CALENDAR.id)}`,
+            {
+                method: 'PATCH',
+                headers: headers(auth, true),
+                body: JSON.stringify({ status: 'arrived' }),
+            },
+        );
+        expect(marked.status).toBe(200);
+        expect(get.mock.calls[0][1]).toBe(RECRUTEMENT_CALENDAR.id);
+        expect(attendance.mock.calls[0][2]).toBe(RECRUTEMENT_CALENDAR.id);
+    });
+
+    it("scope les créneaux occupés par calendrier (mêmes ids Google d'un calendrier à l'autre)", async () => {
+        const auth = await seedUser({ oauth: true });
+        const repo = new SlotOccupationRepository();
+        await repo.upsert({
+            ownerUserId: auth.id,
+            start: '2026-06-10T09:00:00Z',
+            end: '2026-06-10T09:30:00Z',
+            label: 'Entretien',
+            source: 'CALENDAR',
+            sourceEventId: 'evt-1',
+            sourceCalendarId: RECRUTEMENT_CALENDAR.id,
+        });
+
+        expect(await repo.hasForEvent(auth.id, 'evt-1', RECRUTEMENT_CALENDAR.id)).toBe(true);
+        expect(await repo.hasForEvent(auth.id, 'evt-1', 'primary')).toBe(false);
+
+        await repo.deleteForEvent(auth.id, 'evt-1', 'primary');
+        expect(await repo.hasForEvent(auth.id, 'evt-1', RECRUTEMENT_CALENDAR.id)).toBe(true);
+    });
+
+    it('dédoublonne les KPI sur les calendriers liés (un même candidat, un seul rendez-vous)', async () => {
+        const earlier = { ...event({ id: 'evt-old' }), start: '2026-06-01T09:00:00Z' };
+        const listEvents = vi.fn(async (_email: string, _from: string, _to: string, calendarId = 'primary') =>
+            calendarId === RECRUTEMENT_CALENDAR.id ? [earlier] : [],
+        );
+        const kpi = new RhKpiService();
+
+        await expect(
+            kpi.isFirstMeetingForEmail(
+                { listEventsByAttendeeEmail: listEvents },
+                'alice@test.local',
+                '2026-06-10T09:00:00Z',
+                undefined,
+                ['primary', RECRUTEMENT_CALENDAR.id],
+            ),
+        ).resolves.toBe(false);
+    });
+
+    it('résout la clé opaque `?cal=` vers le calendrier lié, sinon le principal', async () => {
+        const auth = await seedUser({ oauth: true });
+        const source = linkedSource(auth.id, { shareKey: 'abc123def456' });
+        await sourceRepo.upsert(source);
+        const service = new LinkedCalendarService();
+
+        await expect(service.resolveSharedTarget(auth.id, 'abc123def456')).resolves.toBe(RECRUTEMENT_CALENDAR.id);
+        await expect(service.resolveSharedTarget(auth.id, 'inconnu')).resolves.toBe('primary');
+    });
+
+    it('pose le rendez-vous réservé sur le calendrier cible des réglages', async () => {
+        const auth = await seedUser({ oauth: true });
+        await sourceRepo.upsert(linkedSource(auth.id));
+        const create = vi
+            .spyOn(GoogleCalendarService.prototype, 'createEvent')
+            .mockImplementation(async (input, _sendUpdates, calendarId = 'primary') => ({
+                id: 'evt-booked',
+                summary: input.summary,
+                start: input.start,
+                end: input.end,
+                allDay: false,
+                calendarId,
+            }));
+        vi.spyOn(GoogleCalendarService.prototype, 'listEventsByAttendeeEmail').mockImplementation(async () => []);
+        vi.spyOn(GoogleGmailService.prototype, 'sendEmail').mockImplementation(async () => undefined);
+
+        const service = new BookingService();
+        vi.spyOn(service, 'computeSlots').mockResolvedValue([
+            {
+                start: '2026-06-10T09:00:00Z',
+                end: '2026-06-10T09:30:00Z',
+            },
+        ]);
+        const settings: BookingSettings = {
+            userId: auth.id,
+            slug: `slug-${Math.random().toString(36).slice(2, 10)}`,
+            enabled: true,
+            durationMin: 30,
+            bufferMin: 0,
+            timezone: 'Europe/Paris',
+            minNoticeHours: 0,
+            maxDaysAhead: 30,
+            workingHours: {},
+            title: 'Rendez-vous',
+            location: null,
+            confirmationSubject: null,
+            confirmationBody: null,
+            propositionSubject: null,
+            propositionBody: null,
+            postponeSubject: null,
+            postponeBody: null,
+            calendarId: RECRUTEMENT_CALENDAR.id,
+        };
+
+        await service.book(settings, '2026-06-10T09:00:00Z', {
+            firstName: 'Alice',
+            lastName: 'Martin',
+            phone: '0692000000',
+            email: 'alice@test.local',
+        });
+
+        expect(create.mock.calls[0][2]).toBe(RECRUTEMENT_CALENDAR.id);
+    });
+
+    it('refuse un calendrier cible non lié dans les réglages de réservation', async () => {
+        const auth = await seedUser({ oauth: true });
+        const res = await fetch(`http://localhost:${env.API_PORT}/api/booking/settings`, {
+            method: 'PUT',
+            headers: headers(auth, true),
+            body: JSON.stringify({ calendarId: 'pas-lie@test.local' }),
+        });
         expect(res.status).toBe(400);
     });
 
     it('inclut les calendriers liés dans les disponibilités de la page de réservation', async () => {
         const auth = await seedUser({ oauth: true });
-        await sourceRepo.upsert({
-            userId: auth.id,
-            calendarId: RECRUTEMENT_CALENDAR.id,
-            label: 'Recrutement',
-            color: null,
-        });
+        await sourceRepo.upsert(linkedSource(auth.id));
         const freeBusy = vi.spyOn(GoogleCalendarService.prototype, 'freeBusy').mockImplementation(async () => []);
 
         const settings: BookingSettings = {
@@ -287,6 +479,7 @@ describe('/api/calendar — calendriers Google liés (#1288)', () => {
             propositionBody: null,
             postponeSubject: null,
             postponeBody: null,
+            calendarId: null,
         };
 
         await new BookingService().computeSlots(settings, '2030-06-10', '2030-06-10');

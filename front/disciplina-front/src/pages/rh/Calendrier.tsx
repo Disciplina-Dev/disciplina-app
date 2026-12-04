@@ -41,6 +41,11 @@ function displayHex(e: OwnedEvent): string {
   return e.isOccupation ? OCCUPATION_HEX : calendarHex(e.attendance)
 }
 
+/** Le calendrier accepte-t-il des créneaux ? (rôle Google `owner`/`writer`) */
+function isWritableSource(source: CalendarSource): boolean {
+  return source.accessRole === 'owner' || source.accessRole === 'writer'
+}
+
 const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
 const MONTHS = [
   'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -789,14 +794,19 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  // Calendriers liés modifiables : cible possible des rendez-vous réservés.
+  const [sources, setSources] = useState<CalendarSource[]>([])
   const mailTemplates = useRhMailTemplatesStore((s) => s.templates)
   const loadMailTemplates = useRhMailTemplatesStore((s) => s.load)
 
   useEffect(() => { loadMailTemplates() }, [loadMailTemplates])
 
   useEffect(() => {
-    fetchMyBookingSettings()
-      .then(setSettings)
+    Promise.all([fetchMyBookingSettings(), fetchCalendarUsers()])
+      .then(([settings, list]) => {
+        setSettings(settings)
+        setSources((list.find((u) => u.isSelf)?.sources ?? []).filter(isWritableSource))
+      })
       .catch((e) => setErr(e instanceof Error ? e.message : 'Erreur'))
       .finally(() => setLoading(false))
   }, [])
@@ -839,6 +849,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
         confirmationSubject: settings.confirmationSubject, confirmationBody: settings.confirmationBody,
         propositionSubject: settings.propositionSubject, propositionBody: settings.propositionBody,
         postponeSubject: settings.postponeSubject, postponeBody: settings.postponeBody,
+        calendarId: settings.calendarId,
       })
       setSettings(updated)
       onClose()
@@ -847,9 +858,18 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
+  // Lien copié : cible le calendrier configuré (`?cal=`), pour que le candidat
+  // réserve directement au bon endroit même si le réglage change plus tard.
+  const publicUrl = settings
+    ? bookingPublicUrl(
+        settings.slug,
+        sources.find((source) => source.calendarId === settings.calendarId)?.shareKey,
+      )
+    : ''
+
   const copyLink = async () => {
     if (!settings) return
-    await navigator.clipboard.writeText(bookingPublicUrl(settings.slug))
+    await navigator.clipboard.writeText(publicUrl)
     setCopied(true); setTimeout(() => setCopied(false), 1800)
   }
 
@@ -871,7 +891,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
             <div className="rounded-xl bg-purple-light/40 p-3">
               <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-purple">Lien public</p>
               <div className="flex items-center gap-2">
-                <input readOnly value={bookingPublicUrl(settings.slug)}
+                <input readOnly value={publicUrl}
                   className="flex-1 truncate rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 py-2 text-[12px] text-[var(--ds-text-muted)] outline-none" />
                 <button onClick={copyLink} className="flex items-center gap-1.5 rounded-lg bg-purple px-3 py-2 text-[12px] font-bold text-white hover:bg-purple-dark">
                   {copied ? <IconCheck width={14} height={14} /> : <IconCopy width={14} height={14} />} {copied ? 'Copié' : 'Copier'}
@@ -902,6 +922,23 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
               </Field>
               <Field label="Horizon max (jours)">
                 <input type="number" min={1} max={365} value={settings.maxDaysAhead} onChange={(e) => patch({ maxDaysAhead: Number(e.target.value) })} className={inputCls} />
+              </Field>
+              <Field label="Calendrier des réservations" className="col-span-2">
+                <select
+                  value={settings.calendarId ?? 'primary'}
+                  onChange={(e) => patch({ calendarId: e.target.value === 'primary' ? null : e.target.value })}
+                  className={inputCls}
+                  aria-label="Calendrier des rendez-vous réservés"
+                >
+                  <option value="primary">Agenda principal</option>
+                  {sources.map((source) => (
+                    <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
+                  Les rendez-vous pris via le lien public sont posés sur ce calendrier.
+                  Les disponibilités tiennent compte de tous vos calendriers liés.
+                </p>
               </Field>
             </div>
 
@@ -1639,7 +1676,7 @@ function SourceRow({ source, checked, onToggle }: {
   return (
     <button
       onClick={onToggle}
-      title={`Calendrier Google lié « ${source.label} » — lecture seule`}
+      title={`Calendrier Google lié « ${source.label} »${isWritableSource(source) ? '' : ' — lecture seule'}`}
       className="ml-5 flex items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--ds-surface-sunken)]"
     >
       <span
@@ -1649,7 +1686,9 @@ function SourceRow({ source, checked, onToggle }: {
         {checked && <span className="h-1 w-1 rounded-sm bg-[var(--ds-surface)]" />}
       </span>
       <span className="truncate text-[12px] font-semibold text-[var(--ds-text-muted)]">{source.label}</span>
-      <IconLock width={11} height={11} className="flex-shrink-0 text-[var(--ds-text-subtle)]" aria-label="Lecture seule" />
+      {!isWritableSource(source) && (
+        <IconLock width={11} height={11} className="flex-shrink-0 text-[var(--ds-text-subtle)]" aria-label="Lecture seule" />
+      )}
     </button>
   )
 }
@@ -2026,7 +2065,7 @@ function OccupationModal({ event, events, ownerName, onClose, onAttendance, onAr
 function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationOwnerName, linkedLabel, onClose, onEdit, onAttendance, onArrived }: {
   event: OwnedEvent; isOwn: boolean; ownerName?: string
   isOccupation?: boolean; occupationOwnerName?: string
-  /** Libellé du calendrier lié d'origine : renseigné = créneau en lecture seule. */
+  /** Libellé du calendrier lié d'origine (affiché à titre indicatif). */
   linkedLabel?: string
   onClose: () => void; onEdit?: () => void; onAttendance: (e: CalendarEvent) => void
   onArrived: (e: CalendarEvent) => void
@@ -2035,8 +2074,9 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
   const dateLabel = start.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
   const timeLabel = event.allDay ? 'Toute la journée' : `${formatTime(event.start)} – ${formatTime(event.end)}`
   const hex = calendarHex(event.attendance)
-  // Créneau d'un calendrier secondaire lié : lecture seule, les écritures visent `primary`.
-  const isLinked = Boolean(linkedLabel)
+  // Calendrier d'origine du créneau : les écritures doivent viser le même (les ids
+  // Google sont propres à un calendrier). Une occupation pointe vers son événement source.
+  const actionCalendarId = event.isOccupation ? event.sourceCalendarId : event.calendarId
 
   const [savingAtt, setSavingAtt] = useState<Attendance | null>(null)
   const [attErr, setAttErr] = useState<string | null>(null)
@@ -2052,7 +2092,7 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
   const mark = async (status: Attendance): Promise<boolean> => {
     setSavingAtt(status); setAttErr(null)
     try {
-      const updated = await setEventAttendance(event.id, status, event.ownerId)
+      const updated = await setEventAttendance(event.id, status, event.ownerId, actionCalendarId)
       onAttendance(updated)
       // « Arrivé » (entretien uniquement) → création du candidat pré-rempli puis redirection vers sa fiche.
       if (status === 'arrived' && event.isInterview) onArrived(updated)
@@ -2073,7 +2113,7 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
     if (new Date(end) <= new Date(start)) { setAttErr('La fin doit suivre le début'); return }
     setSavingAtt('postponed')
     try {
-      const updated = await reportCalendarEvent(event.id, start, end, event.ownerId)
+      const updated = await reportCalendarEvent(event.id, start, end, event.ownerId, actionCalendarId)
       onAttendance(updated)
       setRescheduling(false)
     } catch (e) {
@@ -2088,14 +2128,14 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
         <div className="mb-3 flex items-start gap-3">
           <div className="mt-1.5 h-3 w-3 flex-shrink-0 rounded-full" style={{ backgroundColor: hex }} />
           <h2 className="flex-1 text-[17px] font-extrabold leading-snug text-[var(--ds-text)]">{event.summary}</h2>
-          {!isOccupation && !isLinked && onEdit && (
+          {!isOccupation && onEdit && (
             <button onClick={onEdit} className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)] hover:text-purple" title="Modifier"><IconEdit width={16} height={16} /></button>
           )}
         </div>
-        {isLinked && (
+        {linkedLabel && (
           <p className="mb-3 flex items-start gap-2 rounded-lg bg-[var(--ds-surface-sunken)] px-3 py-2 text-[12px] text-[var(--ds-text-subtle)]">
-            <IconLock width={14} height={14} className="mt-0.5 flex-shrink-0" />
-            <span>Créneau du calendrier lié « {linkedLabel} » : lecture seule ici, modifiez-le dans Google Calendar.</span>
+            <IconCalendar width={14} height={14} className="mt-0.5 flex-shrink-0" />
+            <span>Calendrier : {linkedLabel}</span>
           </p>
         )}
         {isOccupation && (
@@ -2126,7 +2166,6 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
         </div>
 
         {/* Présence : venu / pas venu / reporté / décliné, disponible sur tout créneau (entretien ou non), impacte les KPI. */}
-        {!isLinked && (
         <div className="mt-4 rounded-xl bg-[var(--ds-surface-sunken)] p-3">
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">Présence</p>
           <div className="flex flex-wrap items-center gap-2">
@@ -2194,7 +2233,6 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
           )}
           {attErr && <p className="mt-2 text-[12px] text-[var(--ds-danger)]">{attErr}</p>}
         </div>
-        )}
 
         <div className="mt-5 flex items-center gap-2">
           {(event.meetingLink || event.hangoutLink) && (
@@ -2226,6 +2264,18 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
     const u = users.find((x) => x.id === (ownerId ?? targetId))
     return u ? `${u.firstName} ${u.lastName}`.trim() : undefined
   }, [users, ownerId, targetId])
+  // Calendriers liés du propriétaire de l'agenda : seuls `owner`/`writer` peuvent
+  // recevoir un créneau (les autres restent en affichage seul).
+  const ownerSources = useMemo(
+    () => (users.find((u) => u.id === (ownerId ?? targetId))?.sources ?? []).filter(isWritableSource),
+    [users, ownerId, targetId],
+  )
+  // Calendrier cible du créneau (principal par défaut). Figé en édition : le
+  // créneau existe déjà dans son calendrier.
+  const [calendarId, setCalendarId] = useState<string>(event?.calendarId ?? 'primary')
+  // Calendrier cible du lien de réservation envoyé par « Proposer un entretien »
+  // ('' = calendrier par défaut des réglages de réservation).
+  const [proposeCalendarId, setProposeCalendarId] = useState<string>('')
   // Signature RH (image Drive) à apposer au mail de proposition, comme la confirmation.
   const signatureImage = useRhMailTemplatesStore((s) => s.signatureImage)
   const loadMailTemplates = useRhMailTemplatesStore((s) => s.load)
@@ -2270,7 +2320,8 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
       if (!settings.enabled) {
         setErr('Activez d\'abord votre page de réservation (bouton Partager).'); setBusy(false); return
       }
-      const url = bookingPublicUrl(settings.slug)
+      const proposalSource = ownerSources.find((source) => source.calendarId === proposeCalendarId)
+      const url = bookingPublicUrl(settings.slug, proposalSource?.shareKey)
       const linkHtml = `<a href="${url}">${url}</a>`
       const note = proposeNote.trim()
         ? `<p>${DOMPurify.sanitize(proposeNote.trim()).replace(/\n/g, '<br/>')}</p>`
@@ -2340,8 +2391,9 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
       // ownerId omis (undefined) quand c'est son propre agenda → route par défaut sur soi.
       const owner = (isEdit ? ownerId : targetId)
       const ownerArg = owner != null && owner !== selfId ? owner : undefined
-      if (isEdit && event) await updateCalendarEvent(event.id, input, ownerArg)
-      else await createCalendarEvent(input, ownerArg)
+      const targetCalendar = isEdit ? (event?.calendarId ?? 'primary') : calendarId
+      if (isEdit && event) await updateCalendarEvent(event.id, input, ownerArg, targetCalendar)
+      else await createCalendarEvent(input, ownerArg, targetCalendar)
       onSaved()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Erreur'); setBusy(false)
@@ -2351,7 +2403,14 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
   const remove = async () => {
     if (!event || !confirm('Supprimer ce créneau ?')) return
     setBusy(true); setErr(null)
-    try { await deleteCalendarEvent(event.id, ownerId != null && ownerId !== selfId ? ownerId : undefined); onSaved() }
+    try {
+      await deleteCalendarEvent(
+        event.id,
+        ownerId != null && ownerId !== selfId ? ownerId : undefined,
+        event.calendarId ?? 'primary',
+      )
+      onSaved()
+    }
     catch (e) { setErr(e instanceof Error ? e.message : 'Erreur'); setBusy(false) }
   }
 
@@ -2373,7 +2432,7 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
               <IconUser width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
               <select
                 value={targetId}
-                onChange={(e) => setTargetId(Number(e.target.value))}
+                onChange={(e) => { setTargetId(Number(e.target.value)); setCalendarId('primary') }}
                 className="w-full bg-transparent py-2 text-[13px] outline-none"
               >
                 {assignableUsers.map((u) => (
@@ -2388,6 +2447,31 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
               <IconUser width={14} height={14} /> Agenda de {ownerName}
             </div>
           ) : null}
+
+          {/* Calendrier cible : principal ou calendrier Google lié du propriétaire. */}
+          {ownerSources.length > 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
+              <IconCalendar width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
+              {isEdit ? (
+                <span className="w-full py-2 text-[13px] text-[var(--ds-text-muted)]">
+                  {ownerSources.find((source) => source.calendarId === (event?.calendarId ?? 'primary'))?.label
+                    ?? (event?.calendarId && event.calendarId !== 'primary' ? 'Calendrier lié' : 'Agenda principal')}
+                </span>
+              ) : (
+                <select
+                  value={calendarId}
+                  onChange={(e) => setCalendarId(e.target.value)}
+                  className="w-full bg-transparent py-2 text-[13px] outline-none"
+                  aria-label="Calendrier du créneau"
+                >
+                  <option value="primary">Agenda principal</option>
+                  {ownerSources.map((source) => (
+                    <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
 
           <div className="flex gap-2">
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="flex-1 rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
@@ -2458,6 +2542,22 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
                 </p>
                 <textarea value={proposeNote} onChange={(e) => setProposeNote(e.target.value)} placeholder="Message personnalisé (optionnel)" rows={2}
                   className="w-full resize-none rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
+                {ownerSources.length > 0 && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
+                    <IconCalendar width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
+                    <select
+                      value={proposeCalendarId}
+                      onChange={(e) => setProposeCalendarId(e.target.value)}
+                      className="w-full bg-transparent py-2 text-[13px] outline-none"
+                      aria-label="Calendrier du rendez-vous réservé"
+                    >
+                      <option value="">Calendrier par défaut</option>
+                      {ownerSources.map((source) => (
+                        <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
           </div>

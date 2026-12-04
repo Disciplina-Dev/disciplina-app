@@ -380,6 +380,32 @@ export class BookingService {
     }
 
     /**
+     * Calendrier cible d'un rendez-vous réservé : clé `?cal=…` du lien envoyé au
+     * candidat si elle est valide, sinon le calendrier configuré dans les réglages,
+     * sinon l'agenda principal. Un calendrier délié / repassé en lecture seule
+     * retombe sur le principal plutôt que de faire échouer la réservation.
+     */
+    private async resolveBookingTarget(
+        host: User,
+        settings: BookingSettings,
+        calendarKey?: string,
+    ): Promise<string> {
+        try {
+            if (calendarKey?.trim()) {
+                const shared = await this.linkedCalendars.resolveSharedTarget(host.id, calendarKey);
+                if (shared !== 'primary') return shared;
+            }
+            return (await this.linkedCalendars.resolveWritable(host.id, settings.calendarId ?? undefined)) ?? 'primary';
+        } catch (err) {
+            logger.warn(
+                { err, userId: host.id, calendarId: settings.calendarId },
+                'Booking target calendar unavailable, falling back to primary',
+            );
+            return 'primary';
+        }
+    }
+
+    /**
      * Créneaux libres entre `fromDate` et `toDate` (dates locales YYYY-MM-DD incluses),
      * bornés par le préavis minimum et l'horizon max, en retirant les périodes occupées.
      */
@@ -451,7 +477,12 @@ export class BookingService {
     }
 
     /** Réserve un créneau : revérifie la disponibilité puis crée l'event Google avec l'invité. */
-    async book(settings: BookingSettings, startIso: string, guest: GuestInfo): Promise<{ start: string; end: string }> {
+    async book(
+        settings: BookingSettings,
+        startIso: string,
+        guest: GuestInfo,
+        calendarKey?: string,
+    ): Promise<{ start: string; end: string }> {
         if (!settings.enabled) throw new BookingDisabledError('Réservation désactivée');
         const host = await this.hostFor(settings);
         if (!host) throw new BookingDisabledError('Agenda de l’hôte non connecté');
@@ -475,6 +506,8 @@ export class BookingService {
         const startIsoFinal = new Date(startMs).toISOString();
         const endIsoFinal = new Date(endMs).toISOString();
         const calendar = calendarForUser(host);
+        const targetCalendarId = await this.resolveBookingTarget(host, settings, calendarKey);
+        const ownerCalendarIds = await this.linkedCalendars.calendarIds(host.id);
         const fullName = guestFullName(guest);
         const description = [
             `Réservation par ${fullName} (${guest.email}, ${guest.phone}).`,
@@ -486,7 +519,13 @@ export class BookingService {
         // création du candidat, report possible, relance « pas venu », KPI entretiens).
         // Le nom et l'email de l'invité sont stockés en propriétés privées pour le
         // pré-remplissage de la fiche et le dédoublonnage KPI par email (cf. RhKpiService).
-        const countsForKpi = await rhKpiService.isFirstMeetingForEmail(calendar, guest.email, startIsoFinal);
+        const countsForKpi = await rhKpiService.isFirstMeetingForEmail(
+            calendar,
+            guest.email,
+            startIsoFinal,
+            undefined,
+            ownerCalendarIds,
+        );
         const event = await calendar.createEvent(
             {
                 summary: `${settings.title} — ${fullName}`,
@@ -501,6 +540,7 @@ export class BookingService {
                 isInterview: true,
             },
             'none', // Pas d'email d'invitation Google : on envoie notre propre confirmation.
+            targetCalendarId,
         );
 
         // Bloque le créneau pour les RH du même secteur. Best-effort : l'événement
@@ -513,6 +553,7 @@ export class BookingService {
                 label: `${settings.title} — ${fullName}`,
                 source: 'PUBLIC_BOOKING',
                 sourceEventId: event.id,
+                sourceCalendarId: targetCalendarId,
             });
         } catch (err) {
             logger.error({ err, ownerId: host.id }, 'Booking slot occupation sync failed');
