@@ -777,6 +777,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
         timezone: settings.timezone, workingHours: settings.workingHours,
         confirmationSubject: settings.confirmationSubject, confirmationBody: settings.confirmationBody,
         propositionSubject: settings.propositionSubject, propositionBody: settings.propositionBody,
+        postponeSubject: settings.postponeSubject, postponeBody: settings.postponeBody,
       })
       setSettings(updated)
       onClose()
@@ -908,6 +909,42 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
               <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
                 Envoyé au candidat via « Proposer un entretien ». Variable :{' '}
                 <code>{'{{lien}}'}</code> (lien de réservation). Sans cette variable, le lien est ajouté en bas.
+              </p>
+            </div>
+
+            {/* Mail de report d'entretien */}
+            <div className="rounded-xl border border-[var(--ds-border)] p-3">
+              <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">
+                <IconMail width={13} height={13} /> Mail de report d'entretien
+              </p>
+              <select
+                value={
+                  settings.postponeBody
+                    ? (mailTemplates.find((t) => t.body === settings.postponeBody)?.id ?? '__custom')
+                    : ''
+                }
+                onChange={(e) => {
+                  const id = e.target.value
+                  if (!id) { patch({ postponeSubject: null, postponeBody: null }); return }
+                  const tpl = mailTemplates.find((t) => t.id === id)
+                  if (tpl) patch({ postponeSubject: tpl.subject, postponeBody: tpl.body })
+                }}
+                className={inputCls}
+              >
+                <option value="">Mail par défaut</option>
+                {settings.postponeBody && !mailTemplates.some((t) => t.body === settings.postponeBody) && (
+                  <option value="__custom">Modèle enregistré (introuvable)</option>
+                )}
+                {mailTemplates.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
+                Envoyé au candidat quand un entretien est marqué « Reporté ». Variables :{' '}
+                <code>{'{{nom}}'}</code> <code>{'{{date}}'}</code> <code>{'{{jour}}'}</code>{' '}
+                <code>{'{{date_longue}}'}</code> <code>{'{{date_courte}}'}</code> <code>{'{{heure}}'}</code>{' '}
+                <code>{'{{lieu}}'}</code> <code>{'{{titre}}'}</code> <code>{'{{duree}}'}</code> <code>{'{{hote}}'}</code>.
+                Les variables de date restent vides quand aucune nouvelle date n'est encore fixée.
               </p>
             </div>
 
@@ -1892,6 +1929,9 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
           )}
           {event.isInterview && event.attendance === 'noshow' && (
             <p className="mt-2 text-[12px] text-[var(--ds-text-subtle)]">Un mail de proposition de rendez-vous a été envoyé.</p>
+          )}
+          {event.isInterview && event.attendance === 'postponed' && event.attendeeEmail && (
+            <p className="mt-2 text-[12px] text-[var(--ds-text-subtle)]">Un mail de report a été envoyé au candidat.</p>
           )}
           {!isPast && event.attendance == null && (
             <p className="mt-2 text-[12px] text-[var(--ds-text-subtle)]">Le rendez-vous n'a pas encore eu lieu.</p>

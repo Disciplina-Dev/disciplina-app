@@ -138,6 +138,86 @@ export async function sendRdvConfirmation({
     }
 }
 
+interface PostponedParams {
+    host: User;
+    to: string;
+    title: string;
+    /** Nouvelle date/heure de l'entretien ; absente quand il reste « à reprogrammer ». */
+    startIso?: string;
+    location?: string;
+    tz?: string;
+    durationMin?: number;
+    /** Modèle de report choisi par l'hôte (cf. réglages booking). Si présent → personnalisé. */
+    postponeSubject?: string | null;
+    postponeBody?: string | null;
+}
+
+/**
+ * Envoie au candidat le mail de report d'entretien via le compte Gmail de l'hôte.
+ * Sans nouvelle date (créneau « à reprogrammer »), le mail annonce simplement que
+ * l'entretien est reporté. Ne jette jamais.
+ */
+export async function sendRdvPostponed({
+    host,
+    to,
+    title,
+    startIso,
+    location,
+    tz = defaultTz(),
+    durationMin,
+    postponeSubject,
+    postponeBody,
+}: PostponedParams): Promise<void> {
+    const hostName = `${host.firstName} ${host.lastName}`.trim();
+    const when = startIso ? formatInTz(startIso, tz) : '';
+
+    let subject: string;
+    let html: string;
+    let text: string;
+
+    if (postponeBody && postponeBody.trim()) {
+        // Modèle personnalisé : mêmes variables que le flux booking. Sans nouvelle
+        // date, les variables de date restent vides ({{nom}} inconnu ici → vide).
+        const vars: Record<string, string> = {
+            nom: '',
+            date: startIso ? `${when} (${tz})` : '',
+            ...(startIso ? dateVars(startIso, tz) : { jour: '', date_longue: '', date_courte: '', heure: '' }),
+            lieu: location ?? '',
+            titre: title,
+            duree: durationMin ? `${durationMin} minutes` : '',
+            hote: hostName,
+        };
+        subject = renderTemplate(postponeSubject || `Report de votre entretien — ${title}`, vars);
+        html = renderTemplate(postponeBody, vars);
+        text = html.replace(/<[^>]+>/g, '');
+    } else {
+        subject = `Report de votre entretien — ${title}`;
+        const whenLine = startIso
+            ? `<p><strong>Nouvelle date :</strong> ${when}</p>`
+            : `<p>Une nouvelle date vous sera communiquée prochainement.</p>`;
+        const lieu = location ? `<p><strong>Lieu :</strong> ${location}</p>` : '';
+        html = `
+        <p>Bonjour,</p>
+        <p>Votre entretien « <strong>${title}</strong> » avec ${hostName} est reporté.</p>
+        ${whenLine}
+        ${lieu}
+        <p>À bientôt,<br/>${hostName}</p>`;
+        text =
+            `Bonjour,\n\nVotre entretien « ${title} » avec ${hostName} est reporté.\n` +
+            (startIso ? `Nouvelle date : ${when}\n` : `Une nouvelle date vous sera communiquée prochainement.\n`) +
+            `${location ? `Lieu : ${location}\n` : ''}\nÀ bientôt,\n${hostName}`;
+    }
+
+    const signatureHtml = await mailTemplateService.getSignatureHtml(host.id, 'rh').catch(() => '');
+    if (signatureHtml) html += signatureHtml;
+
+    try {
+        await gmailService.sendEmail(tokensFor(host), { to, subject, html, text }, onRefresh(host.id));
+    } catch (err) {
+        logger.error({ err }, 'Postponed interview email failed');
+    }
+}
+
 interface RebookingParams {
     host: User;
     to: string;

@@ -25,6 +25,10 @@ export interface BookingSettings {
     propositionSubject: string | null;
     /** Corps HTML du mail de proposition, variable {{lien}} = page de réservation. */
     propositionBody: string | null;
+    /** Objet du mail de report d'entretien. null = mail par défaut. */
+    postponeSubject: string | null;
+    /** Corps HTML du mail de report, avec variables {{date}} {{lieu}} … */
+    postponeBody: string | null;
 }
 
 interface BookingRow {
@@ -43,6 +47,8 @@ interface BookingRow {
     confirmation_body: string | null;
     proposition_subject: string | null;
     proposition_body: string | null;
+    postpone_subject: string | null;
+    postpone_body: string | null;
 }
 
 /** Plages par défaut : lun–ven 9h–12h et 14h–17h. */
@@ -72,6 +78,8 @@ function toSettings(row: BookingRow): BookingSettings {
         confirmationBody: row.confirmation_body ?? null,
         propositionSubject: row.proposition_subject ?? null,
         propositionBody: row.proposition_body ?? null,
+        postponeSubject: row.postpone_subject ?? null,
+        postponeBody: row.postpone_body ?? null,
     };
 }
 
@@ -112,6 +120,8 @@ export class BookingRepository {
         if (patch.confirmationBody !== undefined) set('confirmation_body', patch.confirmationBody);
         if (patch.propositionSubject !== undefined) set('proposition_subject', patch.propositionSubject);
         if (patch.propositionBody !== undefined) set('proposition_body', patch.propositionBody);
+        if (patch.postponeSubject !== undefined) set('postpone_subject', patch.postponeSubject);
+        if (patch.postponeBody !== undefined) set('postpone_body', patch.postponeBody);
 
         if (fields.length) {
             values.push(userId);
