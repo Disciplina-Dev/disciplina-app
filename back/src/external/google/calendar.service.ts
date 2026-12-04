@@ -31,6 +31,29 @@ export interface CalendarEvent {
     saSequenceId?: string;
     /** Id de l'alternant de la SA, pour lier l'événement à sa fiche. */
     saAlternantId?: string;
+    /**
+     * Calendrier Google d'origine : `'primary'` ou l'id d'un calendrier lié
+     * (`user_calendar_sources`). Les écritures ne visent que `'primary'`.
+     */
+    calendarId?: string;
+    /**
+     * Identifiant iCal de l'événement : identique d'un calendrier à l'autre pour
+     * un même rendez-vous, sert à dédoublonner quand plusieurs calendriers sont
+     * fusionnés. Absent pour certains événements (imports, créneaux occupés).
+     */
+    iCalUID?: string;
+}
+
+/** Calendrier Google visible par le compte connecté (`calendarList.list`). */
+export interface CalendarSummary {
+    id: string;
+    /** Libellé affiché (`summaryOverride` s'il est défini, sinon `summary`). */
+    summary: string;
+    /** Couleur de fond du calendrier côté Google, si connue. */
+    color: string | null;
+    /** `owner` | `writer` | `reader` | `freeBusyReader`. */
+    accessRole: string;
+    primary: boolean;
 }
 
 /** Statut de présence stocké sur l'event. */
@@ -110,9 +133,9 @@ export class GoogleCalendarService {
         return new GoogleCalendarService(oauth.forCredentials(creds, onRefresh));
     }
 
-    async listEvents(timeMin: string, timeMax: string): Promise<CalendarEvent[]> {
+    async listEvents(timeMin: string, timeMax: string, calendarId = 'primary'): Promise<CalendarEvent[]> {
         const response = await this.calendar.events.list({
-            calendarId: 'primary',
+            calendarId,
             timeMin,
             timeMax,
             singleEvents: true,
@@ -120,7 +143,25 @@ export class GoogleCalendarService {
             maxResults: 2500,
         });
 
-        return (response.data.items ?? []).map(toCalendarEvent);
+        return (response.data.items ?? []).map((event) => toCalendarEvent(event, calendarId));
+    }
+
+    /**
+     * Calendriers accessibles avec le compte connecté (principal, secondaires
+     * possédés, ceux partagés avec le compte ou l'une de ses adresses alias).
+     * Sert au sélecteur « ajouter un calendrier ».
+     */
+    async listCalendars(): Promise<CalendarSummary[]> {
+        const response = await this.calendar.calendarList.list({ maxResults: 100, showDeleted: false });
+        return (response.data.items ?? [])
+            .filter((item): item is calendar_v3.Schema$CalendarListEntry & { id: string } => Boolean(item.id))
+            .map((item) => ({
+                id: item.id,
+                summary: item.summaryOverride || item.summary || item.id,
+                color: item.backgroundColor ?? null,
+                accessRole: item.accessRole ?? 'reader',
+                primary: Boolean(item.primary),
+            }));
     }
 
     /**
@@ -139,7 +180,7 @@ export class GoogleCalendarService {
             maxResults: 50,
         });
 
-        return (response.data.items ?? []).map(toCalendarEvent);
+        return (response.data.items ?? []).map((event) => toCalendarEvent(event));
     }
 
     async createEvent(input: CalendarEventInput, sendUpdates: 'all' | 'none' = 'none'): Promise<CalendarEvent> {
@@ -151,13 +192,29 @@ export class GoogleCalendarService {
         return toCalendarEvent(response.data);
     }
 
-    /** Intervalles occupés de l'agenda principal sur la plage donnée. */
-    async freeBusy(timeMin: string, timeMax: string): Promise<BusyInterval[]> {
+    /**
+     * Intervalles occupés du calendrier principal et, si fournis, des calendriers
+     * liés (`user_calendar_sources`). Une réservation qui ignore un calendrier lié
+     * peut se superposer à un rendez-vous qui y figure.
+     */
+    async freeBusy(timeMin: string, timeMax: string, linkedCalendarIds: string[] = []): Promise<BusyInterval[]> {
+        const ids = ['primary', ...linkedCalendarIds.filter((id) => id && id !== 'primary')];
         const response = await this.calendar.freebusy.query({
-            requestBody: { timeMin, timeMax, items: [{ id: 'primary' }] },
+            requestBody: { timeMin, timeMax, items: ids.map((id) => ({ id })) },
         });
-        const busy = response.data.calendars?.primary?.busy ?? [];
-        return busy.map((b) => ({ start: b.start ?? '', end: b.end ?? '' }));
+        // La réponse est indexée par calendarId (ou adresse du compte pour `primary`) :
+        // on aplatit, en dédoublonnant un rendez-vous présent dans plusieurs calendriers.
+        const seen = new Set<string>();
+        const busy: BusyInterval[] = [];
+        for (const entry of Object.values(response.data.calendars ?? {})) {
+            for (const interval of entry?.busy ?? []) {
+                const key = `${interval.start}|${interval.end}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                busy.push({ start: interval.start ?? '', end: interval.end ?? '' });
+            }
+        }
+        return busy;
     }
 
     async updateEvent(eventId: string, input: CalendarEventInput): Promise<CalendarEvent> {
@@ -220,7 +277,7 @@ function parseAttendance(raw: unknown): Attendance | undefined {
         : undefined;
 }
 
-function toCalendarEvent(e: calendar_v3.Schema$Event): CalendarEvent {
+function toCalendarEvent(e: calendar_v3.Schema$Event, calendarId = 'primary'): CalendarEvent {
     const allDay = Boolean(e.start?.date);
     return {
         id: e.id ?? '',
@@ -241,5 +298,7 @@ function toCalendarEvent(e: calendar_v3.Schema$Event): CalendarEvent {
         isInterview: e.extendedProperties?.private?.[IS_INTERVIEW_KEY] === '1',
         saSequenceId: e.extendedProperties?.private?.[SA_SEQUENCE_ID_KEY] || undefined,
         saAlternantId: e.extendedProperties?.private?.[SA_ALTERNANT_ID_KEY] || undefined,
+        calendarId,
+        iCalUID: e.iCalUID ?? undefined,
     };
 }

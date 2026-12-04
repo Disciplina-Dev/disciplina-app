@@ -103,6 +103,7 @@ lien ») ou révocation (`LOCKED`). Seules les lignes historiques déjà marqué
 | `booking_settings` | S0 | clé = `user_id` (pseudo-personnel) | `rest/booking/repository.ts` | Suit `users` (CASCADE) |
 | `calendar_day_blocks` | S1 | clé = `user_id` (blocages « Moi »), `reason` (texte libre), `created_by`, `group_key` (période), `scope` | `rest/booking/blocksRepository.ts` | Blocages personnels purgés avec l'utilisateur (`UserDeletionService`) ; blocages globaux conservés (organisationnels) |
 | `calendar_day_block_targets` | S1 | `target` = `U:<user_id>` ou `S:<sector_id>` (personnes/secteurs bloqués) | `rest/booking/blocksRepository.ts` | Supprimé en cascade avec ses `calendar_day_blocks` ; cibles `U:<id>` purgées avec l'utilisateur (`UserDeletionService`) |
+| `user_calendar_sources` | S1 | `calendar_id` (peut contenir une adresse alias, ex. `recrutement@…`), `label` | `repositories/mysql/UserCalendarSourceRepository.ts` | Paramétrage personnel purgé avec l'utilisateur (`UserDeletionService`) |
 | `peda_config` | S0 | clé = `user_id` | `PedaConfigRepository` | Suit `users` (CASCADE) |
 | `peda_draft_history` | S2 | `recipient` (email) | `PedaDraftHistoryRepository` | 12 mois (déduplication d'envois) |
 | `todos` | S1 | `title`, `description` (texte libre) | `TodoRepository` | Suit `users` (CASCADE) |

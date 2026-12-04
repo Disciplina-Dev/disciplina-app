@@ -269,6 +269,20 @@ const REQUIRED_TABLES: { table: string; ddl: string }[] = [
         )`,
     },
     {
+        // Calendriers Google secondaires liés à l'agenda interne (#1288) : un
+        // calendrier du même compte, affiché en lecture seule dans le calendrier.
+        table: 'user_calendar_sources',
+        ddl: `CREATE TABLE IF NOT EXISTS user_calendar_sources (
+            user_id INT NOT NULL,
+            calendar_id VARCHAR(191) NOT NULL,
+            label VARCHAR(255) NOT NULL,
+            color VARCHAR(32) DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, calendar_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
+        )`,
+    },
+    {
         // Public booking ("Calendly"-style) settings per RH/responsable.
         table: 'booking_settings',
         ddl: `CREATE TABLE IF NOT EXISTS booking_settings (

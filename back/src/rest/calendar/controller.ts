@@ -18,11 +18,18 @@ import { primarySector, shareSector } from '../../utils/sector';
 import { hasMinPermission } from '../../graphql/authGuard';
 import { isValidEmail } from '../../services/validation';
 import { SlotOccupation, SlotOccupationRepository } from '../../repositories/mysql/SlotOccupationRepository';
+import {
+    LinkedCalendar,
+    LinkedCalendarLimitError,
+    LinkedCalendarNotFoundError,
+    LinkedCalendarService,
+} from '../../services/LinkedCalendarService';
 
 const userService = new UserService();
 const bookingService = new BookingService();
 const rhKpiService = new RhKpiService();
 const occupationRepository = new SlotOccupationRepository();
+const linkedCalendarService = new LinkedCalendarService();
 
 /**
  * Créneau exposé par `GET /api/calendar/events` : un événement Google, ou un
@@ -280,6 +287,9 @@ export async function listCalendarUsers(req: AuthRequest, res: Response): Promis
     if (self && !hasMinPermission(self, Permission.RESPONSABLE)) {
         users = users.filter((u) => u.id === selfId || shareSector(self.sectors, u.sectors));
     }
+    // Calendriers secondaires liés : seulement pour soi (un calendrier personnel
+    // ne doit pas apparaître dans l'agenda que consultent les collègues).
+    const selfSources = self ? await linkedCalendarService.list(selfId) : [];
     res.json({
         users: users.map((u) => ({
             id: u.id,
@@ -289,8 +299,75 @@ export async function listCalendarUsers(req: AuthRequest, res: Response): Promis
             sectors: u.sectors ?? [],
             connected: Boolean(u.oauthToken),
             isSelf: u.id === selfId,
+            sources: u.id === selfId ? selfSources : [],
         })),
     });
+}
+
+/** GET /api/calendar/calendars — calendriers Google du compte connecté (sélecteur « ajouter »). */
+export async function listCalendars(req: AuthRequest, res: Response): Promise<void> {
+    const calendar = await resolveCalendar(req, res);
+    if (!calendar) return;
+    try {
+        res.json({ calendars: await calendar.listCalendars() });
+    } catch (error) {
+        await replyCalendarError(res, error, Number(req.user.id), 'Échec de récupération des calendriers Google');
+    }
+}
+
+/** POST /api/calendar/sources — body { calendarId } : lie un calendrier secondaire du compte. */
+export async function linkCalendar(req: AuthRequest, res: Response): Promise<void> {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const calendarId = typeof body.calendarId === 'string' ? body.calendarId.trim() : '';
+    if (!calendarId || calendarId.length > 191) {
+        res.status(400).json({ error: 'calendarId requis' });
+        return;
+    }
+    const calendar = await resolveCalendar(req, res);
+    if (!calendar) return;
+    try {
+        const available = await calendar.listCalendars();
+        const source = await linkedCalendarService.link(Number(req.user.id), calendarId, available);
+        res.status(201).json({ source });
+    } catch (error) {
+        if (error instanceof LinkedCalendarNotFoundError) {
+            res.status(404).json({ error: error.message });
+            return;
+        }
+        if (error instanceof LinkedCalendarLimitError) {
+            res.status(409).json({ error: error.message });
+            return;
+        }
+        await replyCalendarError(res, error, Number(req.user.id), 'Échec de la liaison du calendrier');
+    }
+}
+
+/** DELETE /api/calendar/sources/:calendarId — délie un calendrier secondaire. */
+export async function unlinkCalendar(req: AuthRequest, res: Response): Promise<void> {
+    const calendarId = req.params.calendarId as string;
+    if (!calendarId) {
+        res.status(400).json({ error: 'calendarId requis' });
+        return;
+    }
+    await linkedCalendarService.unlink(Number(req.user.id), calendarId);
+    res.status(204).end();
+}
+
+/**
+ * Les créneaux des calendriers liés sont en lecture seule dans l'application :
+ * ils se modifient dans Google Calendar. Les routes d'écriture visent toujours
+ * le calendrier principal (paramètre `calendarId` absent ou `primary`).
+ */
+function targetsPrimaryCalendar(req: AuthRequest): boolean {
+    const calendarId = req.query.calendarId;
+    return calendarId === undefined || calendarId === 'primary';
+}
+
+/** Refuse (400) une écriture visant un calendrier lié. Renvoie false après avoir répondu. */
+function rejectNonPrimaryWrite(req: AuthRequest, res: Response): boolean {
+    if (targetsPrimaryCalendar(req)) return true;
+    res.status(400).json({ error: 'Calendrier lié en lecture seule : modifiez le créneau dans Google Calendar.' });
+    return false;
 }
 
 /** Valide et normalise le corps d'un créneau. Renvoie null + 400 si invalide. */
@@ -348,6 +425,24 @@ function parseEventInput(body: unknown, res: Response): CalendarEventInput | nul
     };
 }
 
+/**
+ * Dédoublonne les événements présents dans plusieurs calendriers fusionnés :
+ * une invitation reçue sur l'adresse principale *et* sur l'adresse alias figure
+ * dans les deux calendriers avec deux ids, mais le même `iCalUID` et le même
+ * début. Le premier (calendrier principal) est conservé, il porte les
+ * métadonnées privées de l'application.
+ */
+function dedupeCalendarEvents(events: CalendarEvent[]): CalendarEvent[] {
+    const seen = new Set<string>();
+    return events.filter((event) => {
+        if (!event.iCalUID) return true;
+        const key = `${event.iCalUID}|${event.start}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
 /** GET /api/calendar/events?timeMin=ISO&timeMax=ISO */
 export async function getEvents(req: AuthRequest, res: Response): Promise<void> {
     const { timeMin, timeMax } = req.query;
@@ -380,16 +475,44 @@ export async function getEvents(req: AuthRequest, res: Response): Promise<void> 
     }
     if (!calendar) return;
     try {
-        const [events, occupations] = await Promise.all([
+        // Les calendriers liés ne sont fusionnés que pour l'agenda de l'utilisateur
+        // lui-même : ils restent privés (pas de fuite via `?userId=`).
+        const viewingSelf = requestedId === Number(req.user.id);
+        const [primaryEvents, occupations, sources] = await Promise.all([
             calendar.listEvents(timeMin, timeMax),
             occupationRepository.findVisible(requestedId, timeMin, timeMax),
+            viewingSelf ? linkedCalendarService.list(requestedId) : Promise.resolve<LinkedCalendar[]>([]),
         ]);
+        const linkedEvents = (
+            await Promise.all(
+                sources.map((source) =>
+                    linkedCalendarService.listEvents(
+                        calendar,
+                        source.calendarId,
+                        timeMin,
+                        timeMax,
+                        (err, calendarId) => {
+                            // Accès retiré / calendrier supprimé : on n'empêche pas
+                            // d'afficher le reste de l'agenda.
+                            logger.warn(
+                                { err, ownerId: requestedId, calendarId },
+                                'Linked Google calendar unavailable, skipping its events',
+                            );
+                        },
+                    ),
+                ),
+            )
+        ).flat();
+        const events = dedupeCalendarEvents([...primaryEvents, ...linkedEvents]);
         // Un événement rattaché à un créneau d'entretien est un entretien, même si
         // son marqueur privé manque : le front s'appuie dessus pour demander la
         // nouvelle date au lieu de marquer « reporté » sans déplacer le créneau.
+        // Les occupations ne référencent que des événements du calendrier principal.
         const linkedInterviews = linkedInterviewEventIds(requestedId, occupations);
         const decorated = events.map((event) =>
-            linkedInterviews.has(event.id) && !event.isInterview ? { ...event, isInterview: true } : event,
+            (event.calendarId ?? 'primary') === 'primary' && linkedInterviews.has(event.id) && !event.isInterview
+                ? { ...event, isInterview: true }
+                : event,
         );
         res.json({ events: [...decorated, ...occupationEvents(requestedId, occupations)] });
     } catch (error) {
@@ -454,6 +577,7 @@ export async function createEvent(req: AuthRequest, res: Response): Promise<void
 
 /** PATCH /api/calendar/events/:id/attendance — body { status: 'arrived' | 'noshow' | 'postponed' | 'declined' } */
 export async function setAttendance(req: AuthRequest, res: Response): Promise<void> {
+    if (!rejectNonPrimaryWrite(req, res)) return;
     const status = (req.body ?? {}).status;
     if (!ATTENDANCES.includes(status)) {
         res.status(400).json({ error: 'status doit être "arrived", "noshow", "postponed" ou "declined"' });
@@ -520,6 +644,7 @@ export async function setAttendance(req: AuthRequest, res: Response): Promise<vo
 
 /** PATCH /api/calendar/events/:id */
 export async function updateEvent(req: AuthRequest, res: Response): Promise<void> {
+    if (!rejectNonPrimaryWrite(req, res)) return;
     const input = parseEventInput(req.body, res);
     if (!input) return;
     const owner = await resolveOwner(req, res);
@@ -567,6 +692,7 @@ export async function updateEvent(req: AuthRequest, res: Response): Promise<void
 
 /** DELETE /api/calendar/events/:id */
 export async function deleteEvent(req: AuthRequest, res: Response): Promise<void> {
+    if (!rejectNonPrimaryWrite(req, res)) return;
     const owner = await resolveOwner(req, res);
     if (!owner) return;
     const actor = await userService.findById(Number(req.user.id));
@@ -632,6 +758,7 @@ function toCalendarEventInput(event: CalendarEvent, start: string, end: string):
  * de la nouvelle date.
  */
 export async function reportEvent(req: AuthRequest, res: Response): Promise<void> {
+    if (!rejectNonPrimaryWrite(req, res)) return;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const start = typeof b.start === 'string' ? b.start : '';
     const end = typeof b.end === 'string' ? b.end : '';

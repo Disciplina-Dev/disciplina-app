@@ -19,6 +19,7 @@ import { canAccessAllSectors, primarySector, shareSector } from '../../utils/sec
 import { logger } from '../../external/logger';
 import { RhKpiService } from '../../services/RhKpiService';
 import { SlotOccupationRepository } from '../../repositories/mysql/SlotOccupationRepository';
+import { LinkedCalendarService } from '../../services/LinkedCalendarService';
 
 export interface Slot {
     /** ISO datetime UTC du début. */
@@ -174,6 +175,7 @@ export class BookingService {
     private repo = new BookingRepository();
     private blockRepo = new DayBlockRepository();
     private occupationRepo = new SlotOccupationRepository();
+    private linkedCalendars = new LinkedCalendarService();
 
     /** Renvoie les réglages de l'utilisateur, en les créant (slug aléatoire) au premier accès. */
     async getOrCreate(userId: number): Promise<BookingSettings> {
@@ -399,7 +401,13 @@ export class BookingService {
         const [ty, tm, td] = toDate.split('-').map(Number);
         const rangeStart = zonedToUtc(fy, fm, fd, 0, 0, tz);
         const rangeEnd = zonedToUtc(ty, tm, td, 23, 59, tz);
-        const busy = await calendarForUser(host).freeBusy(rangeStart.toISOString(), rangeEnd.toISOString());
+        const busy = await calendarForUser(host).freeBusy(
+            rangeStart.toISOString(),
+            rangeEnd.toISOString(),
+            // Un calendrier secondaire lié par l'hôte (ex. boîte générique de
+            // recrutement) doit aussi bloquer les créneaux proposés (#1288).
+            await this.linkedCalendars.calendarIds(host.id),
+        );
         // Entretiens des RH du même secteur : leur créneau est pris, il ne doit pas
         // être proposé ici non plus (les occupations de l'hôte couvrent aussi les
         // entretiens réservés côté candidat, qui n'existent pas dans Google).

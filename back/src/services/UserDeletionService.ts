@@ -52,7 +52,8 @@ interface Affected {
  * - Mongo : needs_analysis.saler_info, offers.saler_info, candidates.owner
  *
  * Données strictement personnelles purgées : todos + groupes, booking_settings,
- * calendar_day_blocks (blocages « pour soi » et cibles nominatives), peda_config,
+ * calendar_day_blocks (blocages « pour soi » et cibles nominatives),
+ * user_calendar_sources (calendriers Google liés), peda_config,
  * refresh_tokens, notifications, modèles et signatures de mail.
  */
 export class UserDeletionService {
@@ -135,6 +136,9 @@ export class UserDeletionService {
             await conn.execute('DELETE FROM calendar_day_blocks WHERE user_id = ?', [targetId]);
             // Le supprimé ne doit plus apparaître comme cible d'un blocage nominatif.
             await conn.execute('DELETE FROM calendar_day_block_targets WHERE target = ?', [`U:${targetId}`]);
+            // Calendriers Google liés : paramétrage personnel (peut contenir une
+            // adresse alias dans l'id du calendrier).
+            await conn.execute('DELETE FROM user_calendar_sources WHERE user_id = ?', [targetId]);
             await conn.execute('DELETE FROM peda_config WHERE user_id = ?', [targetId]);
             await conn.execute('DELETE FROM refresh_tokens WHERE user_id = ?', [targetId]);
             // Sessions OAuth MCP (RGPD Art. 17) : jetons supprimés, clients dissociés du compte.

@@ -164,6 +164,21 @@ CREATE TABLE IF NOT EXISTS `calendar_slot_occupations` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 
+-- Calendriers Google secondaires liés à l'agenda interne d'un utilisateur (#1288) :
+-- un calendrier secondaire du même compte Google (boîte générique « recrutement@ »,
+-- calendrier partagé…). Le calendrier principal (`primary`) n'est jamais stocké, il
+-- est toujours affiché. Ces calendriers sont en **lecture seule** dans l'application.
+CREATE TABLE IF NOT EXISTS `user_calendar_sources` (
+  `user_id` int NOT NULL,
+  `calendar_id` varchar(191) NOT NULL,
+  `label` varchar(255) NOT NULL,
+  `color` varchar(32) DEFAULT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`user_id`,`calendar_id`) /*T![clustered_index] CLUSTERED */,
+  CONSTRAINT `fk_user_calendar_sources_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+
 -- Référentiel hiérarchique des secteurs : région > secteur > commune (adjacency
 -- list, parcours via WITH RECURSIVE). Seed en fin de fichier (base fraîche) ; le
 -- backend (back/src/db/mysql/sectorsMigration.ts) complète les bases existantes
@@ -605,6 +620,7 @@ CREATE TABLE disciplina_annemasse.booking_settings LIKE disciplina.booking_setti
 CREATE TABLE disciplina_annemasse.calendar_day_blocks LIKE disciplina.calendar_day_blocks;
 CREATE TABLE disciplina_annemasse.calendar_day_block_targets LIKE disciplina.calendar_day_block_targets;
 CREATE TABLE disciplina_annemasse.calendar_slot_occupations LIKE disciplina.calendar_slot_occupations;
+CREATE TABLE disciplina_annemasse.user_calendar_sources LIKE disciplina.user_calendar_sources;
 CREATE TABLE disciplina_annemasse.companies LIKE disciplina.companies;
 CREATE TABLE disciplina_annemasse.company_conflict LIKE disciplina.company_conflict;
 CREATE TABLE disciplina_annemasse.companies_blacklist LIKE disciplina.companies_blacklist;
@@ -645,6 +661,9 @@ ALTER TABLE disciplina_annemasse.calendar_day_block_targets
 
 ALTER TABLE disciplina_annemasse.calendar_slot_occupations
   ADD CONSTRAINT fk_calendar_slot_occupations_owner FOREIGN KEY (owner_user_id) REFERENCES disciplina_annemasse.users (id) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE disciplina_annemasse.user_calendar_sources
+  ADD CONSTRAINT fk_user_calendar_sources_user_id FOREIGN KEY (user_id) REFERENCES disciplina_annemasse.users (id) ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE disciplina_annemasse.companies
   ADD CONSTRAINT fk_companies_user_id FOREIGN KEY (user_id) REFERENCES disciplina_annemasse.users (id) ON UPDATE CASCADE;
