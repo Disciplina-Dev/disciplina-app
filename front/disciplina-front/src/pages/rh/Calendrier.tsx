@@ -1729,7 +1729,7 @@ function OccupationModal({ event, events, ownerName, onClose, onAttendance, onAr
   }
   return (
     <EventModal
-      event={{ ...target, ownerId: targetOwnerId }}
+      event={{ ...target, ownerId: targetOwnerId, isInterview: Boolean(target.isInterview || event.isInterview) }}
       isOwn={false}
       isOccupation
       occupationOwnerName={event.occupationOwnerName}
