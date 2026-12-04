@@ -12,7 +12,7 @@ import { JobRole, Permission, User } from '../../types/user.types';
 import { logger } from '../../external/logger';
 import { env } from '../../config/env';
 import { BookingService } from '../booking/service';
-import { sendRdvConfirmation, sendNoShowRebooking } from './notifications';
+import { sendRdvConfirmation, sendNoShowRebooking, sendRdvPostponed } from './notifications';
 import { RhKpiService } from '../../services/RhKpiService';
 import { primarySector, shareSector } from '../../utils/sector';
 import { hasMinPermission } from '../../graphql/authGuard';
@@ -485,6 +485,21 @@ export async function setAttendance(req: AuthRequest, res: Response): Promise<vo
                 }
             }
         }
+        // « Reporté » (entretien uniquement) : on prévient le candidat par mail. Ce flux
+        // ne fixe pas de nouvelle date (« à reprogrammer »), le mail l'indique.
+        if (status === 'postponed' && interview && event.attendeeEmail) {
+            const settings = await bookingService.getOrCreate(owner.id);
+            await sendRdvPostponed({
+                host: owner,
+                to: event.attendeeEmail,
+                title: event.summary,
+                location: event.location,
+                tz: settings.timezone,
+                durationMin: settings.durationMin,
+                postponeSubject: settings.postponeSubject,
+                postponeBody: settings.postponeBody,
+            });
+        }
         // « Pas venu » (entretien uniquement) : on envoie une relance avec le lien de réservation, si on a l'email.
         if (status === 'noshow' && interview && event.attendeeEmail) {
             const settings = await bookingService.getOrCreate(owner.id);
@@ -652,6 +667,21 @@ export async function reportEvent(req: AuthRequest, res: Response): Promise<void
         });
         // Le créneau bloqué suit le report.
         await syncOccupation(owner, event, start, end, true);
+        // Le candidat reçoit la nouvelle date/heure de son entretien par mail.
+        if (event.attendeeEmail) {
+            const settings = await bookingService.getOrCreate(owner.id);
+            await sendRdvPostponed({
+                host: owner,
+                to: event.attendeeEmail,
+                title: event.summary,
+                startIso: event.start,
+                location: event.location,
+                tz: settings.timezone,
+                durationMin: settings.durationMin,
+                postponeSubject: settings.postponeSubject,
+                postponeBody: settings.postponeBody,
+            });
+        }
         // Seul le premier rendez-vous d'un même invité porte des KPI (cf. createEvent).
         if (
             actor &&

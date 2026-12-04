@@ -29,6 +29,9 @@ const REQUIRED_COLUMNS: ColumnSpec[] = [
     // Booking: modèle de mail de proposition d'entretien (lien de réservation envoyé au candidat).
     { table: 'booking_settings', column: 'proposition_subject', definition: 'VARCHAR(255) DEFAULT NULL' },
     { table: 'booking_settings', column: 'proposition_body', definition: 'TEXT DEFAULT NULL' },
+    // Booking: modèle de mail de report d'entretien (nouvelle date, ou « à reprogrammer »).
+    { table: 'booking_settings', column: 'postpone_subject', definition: 'VARCHAR(255) DEFAULT NULL' },
+    { table: 'booking_settings', column: 'postpone_body', definition: 'TEXT DEFAULT NULL' },
     // Blocages de dates : portée (pour qui) et période de saisie (#1206).
     {
         table: 'calendar_day_blocks',

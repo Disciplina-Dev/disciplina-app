@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS `booking_settings` (
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `proposition_subject` varchar(255) DEFAULT NULL,
   `proposition_body` text DEFAULT NULL,
+  `postpone_subject` varchar(255) DEFAULT NULL,
+  `postpone_body` text DEFAULT NULL,
   PRIMARY KEY (`user_id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `slug` (`slug`),
   CONSTRAINT `fk_booking_settings_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE

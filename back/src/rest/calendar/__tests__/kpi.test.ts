@@ -93,6 +93,7 @@ async function kpiTotals(
 
 describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par email)', () => {
     const suffix = `cal-kpi-${Date.now()}`;
+    let mail: ReturnType<typeof spyOnGoogleMail>;
 
     async function seedRh(): Promise<ReturnType<typeof mintAuthCookies> & { id: number }> {
         const conn = await getConnection();
@@ -149,7 +150,7 @@ describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par emai
         await truncateMysql();
         await dropMongo();
         await query('DELETE FROM booking_settings');
-        spyOnGoogleMail();
+        mail = spyOnGoogleMail();
     });
 
     afterEach(async () => {
@@ -218,6 +219,56 @@ describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par emai
         expect(june.interviews_placed ?? 0).toBe(0);
         expect(july.interviews_placed).toBe(1);
         expect(july.interviews_postponed).toBe(1);
+    });
+
+    it('emails the candidate the new date when a report moves the interview', async () => {
+        const auth = await seedRh();
+        mockCalendar();
+        await postEvent(auth, interview('2024-06-03T09:00:00.000Z', '2024-06-03T10:00:00.000Z'));
+        // La création envoie déjà le mail de confirmation : on ne teste que le report.
+        mail.sendEmail.mockClear();
+
+        const res = await patchEvent(auth, '/evt-1/report', {
+            start: '2024-07-01T09:00:00.000Z',
+            end: '2024-07-01T10:00:00.000Z',
+        });
+
+        expect(res.status).toBe(200);
+        expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+        const [, options] = mail.sendEmail.mock.calls[0] as [unknown, { to: string; subject: string; html: string }];
+        expect(options.to).toBe(EMAIL);
+        expect(options.subject.toLowerCase()).toContain('report');
+        // La nouvelle date (fuseau du propriétaire) figure dans le mail.
+        expect(options.html).toContain('juillet 2024');
+    });
+
+    it('emails the candidate when an interview is marked postponed without a new date', async () => {
+        const auth = await seedRh();
+        mockCalendar();
+        await postEvent(auth, interview('2024-06-03T09:00:00.000Z', '2024-06-03T10:00:00.000Z'));
+        mail.sendEmail.mockClear();
+
+        const res = await patchEvent(auth, '/evt-1/attendance', { status: 'postponed' });
+
+        expect(res.status).toBe(200);
+        expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+        const [, options] = mail.sendEmail.mock.calls[0] as [unknown, { to: string; html: string }];
+        expect(options.to).toBe(EMAIL);
+        expect(options.html).toContain('nouvelle date');
+    });
+
+    it('does not email a candidate when a non-interview slot is marked postponed', async () => {
+        const auth = await seedRh();
+        mockCalendar();
+        const start = '2024-06-03T09:00:00.000Z';
+        const end = '2024-06-03T10:00:00.000Z';
+        expect((await postEvent(auth, { summary: 'Réunion', start, end, attendeeEmail: EMAIL })).status).toBe(201);
+        mail.sendEmail.mockClear();
+
+        const res = await patchEvent(auth, '/evt-1/attendance', { status: 'postponed' });
+
+        expect(res.status).toBe(200);
+        expect(mail.sendEmail).not.toHaveBeenCalled();
     });
 
     it('rejects a report when the slot is not an interview', async () => {

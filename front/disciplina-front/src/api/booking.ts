@@ -19,6 +19,8 @@ export interface BookingSettings {
   confirmationBody: string | null;
   propositionSubject: string | null;
   propositionBody: string | null;
+  postponeSubject: string | null;
+  postponeBody: string | null;
 }
 
 export type BookingSettingsPatch = Partial<Omit<BookingSettings, 'userId' | 'slug'>>;

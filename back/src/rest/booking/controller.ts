@@ -131,6 +131,12 @@ export async function updateMySettings(req: AuthRequest, res: Response): Promise
     if (b.propositionBody !== undefined) {
         patch.propositionBody = b.propositionBody ? String(b.propositionBody).slice(0, 60000) : null;
     }
+    if (b.postponeSubject !== undefined) {
+        patch.postponeSubject = b.postponeSubject ? String(b.postponeSubject).slice(0, 255) : null;
+    }
+    if (b.postponeBody !== undefined) {
+        patch.postponeBody = b.postponeBody ? String(b.postponeBody).slice(0, 60000) : null;
+    }
 
     const settings = await bookingService.update(Number(req.user.id), patch);
     res.json({ settings });
