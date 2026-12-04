@@ -460,6 +460,7 @@ ${sh("Identité de l'entreprise")}
 ${fr('Dénomination ou raison sociale :', company.name)}
 ${fr('Numéro SIRET du siège social :', company.siret)}
 ${fr('Adresse du siège social :', company.address)}
+${analysis.companyInfos?.contractAddress ? fr('Adresse de réalisation du contrat :', analysis.companyInfos.contractAddress) : ''}
 ${company.ape ? fr('Code APE :', company.ape) : ''}
 ${company.idcc ? fr('IDCC :', company.idcc) : ''}
 

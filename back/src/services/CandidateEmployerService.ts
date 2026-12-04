@@ -66,7 +66,7 @@ export class CandidateEmployerService {
             name,
             siret: validSiret,
             opco: infos?.opco ?? null,
-            address: company?.address ?? null,
+            address: infos?.contract_address?.trim() || company?.address || null,
             mentorName: referent?.name ?? null,
             contactName: referent?.name ?? null,
             contactEmail: referent?.email ?? null,

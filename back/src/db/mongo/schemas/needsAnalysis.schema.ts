@@ -29,6 +29,7 @@ const companyInfosSchema = new Schema<CompanyInfos>(
         description: { type: String, default: null },
         postal_code: { type: String, default: null },
         commune: { type: String, default: null },
+        contract_address: { type: String, default: null },
     },
     { _id: false },
 );

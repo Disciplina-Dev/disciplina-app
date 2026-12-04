@@ -75,6 +75,7 @@ describe('GraphQL Needs Analysis integration', () => {
                 recruitmentResponsiblePhone: '0692112233',
                 recruitmentResponsibleEmail: 'jean.dupont@company.local',
                 companySectors: ['Commerce / Vente'],
+                contractAddress: '12 rue du Chantier, 97400 Saint-Denis',
                 positions: [
                     {
                         trainingDomain: 'VENTE',
@@ -117,7 +118,7 @@ describe('GraphQL Needs Analysis integration', () => {
             mutation CreateNeedsAnalysis($input: NeedsAnalysisInput!) {
                 createNeedsAnalysis(input: $input) {
                     id
-                    companyInfos { id activities }
+                    companyInfos { id activities contractAddress }
                     salerInfo { id }
                     referents { recruitmentReferents { name } }
                     positionsCount
@@ -147,6 +148,7 @@ describe('GraphQL Needs Analysis integration', () => {
             const created = createJson.data.createNeedsAnalysis;
             expect(created.companyInfos.id).toBe(companyId);
             expect(created.companyInfos.activities).toEqual(['Commerce / Vente']);
+            expect(created.companyInfos.contractAddress).toBe('12 rue du Chantier, 97400 Saint-Denis');
             expect(created.salerInfo.id).toBe(userId);
             expect(created.referents.recruitmentReferents.name).toBe('Jean Dupont');
             expect(created.positionsCount).toBe(2);
@@ -176,7 +178,7 @@ describe('GraphQL Needs Analysis integration', () => {
             query FetchNeedsAnalysis($id: ID!) {
                 needsAnalysis(id: $id) {
                     id
-                    companyInfos { id }
+                    companyInfos { id contractAddress }
                     referents { recruitmentReferents { name } }
                     trainingDays
                 }
@@ -186,6 +188,7 @@ describe('GraphQL Needs Analysis integration', () => {
             expect(fetchJson.errors).toBeUndefined();
             const fetched = fetchJson.data.needsAnalysis;
             expect(fetched.id).toBe(needsAnalysisId);
+            expect(fetched.companyInfos.contractAddress).toBe('12 rue du Chantier, 97400 Saint-Denis');
             expect(fetched.referents.recruitmentReferents.name).toBe('Jean Dupont');
 
             // Query: needsAnalysesByCompany(companyID)

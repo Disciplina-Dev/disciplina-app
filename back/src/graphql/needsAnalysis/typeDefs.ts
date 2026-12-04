@@ -190,6 +190,7 @@ export const typeDefs = gql`
         description: String
         postalCode: String
         commune: String
+        contractAddress: String
     }
 
     type SalerInfo {
@@ -335,6 +336,7 @@ export const typeDefs = gql`
         referralSource: ReferralSource
         postalCode: String
         commune: String
+        contractAddress: String
         administrationType: AdministrationType
         positions: [PositionInput!]
         recruitmentMethod: RecruitmentMethod

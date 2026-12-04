@@ -220,6 +220,7 @@ The company needs analysis (*Analyse de Besoin*, AB) filled by a commercial. Rep
 | sector | string | — | enum: CompanyRegion — regional zone, derived from the first position's communes |
 | activities | string[] | — | Free-text business activities of the company |
 | description | string | — | Company description |
+| contract_address | string | — | Optional address where the apprenticeship contract is performed (work site); null = registered office |
 
 ### Embedded object: saler_info
 

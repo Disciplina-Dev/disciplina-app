@@ -780,6 +780,12 @@ export class NeedsAnalysisService {
             referralSource: data.referralSource ?? existing.company_infos?.referral_source ?? null,
             postalCode: data.postalCode ?? existing.company_infos?.postal_code ?? null,
             commune: data.commune ?? existing.company_infos?.commune ?? null,
+            // Adresse de réalisation du contrat : absente de l'input → on garde
+            // la valeur existante (les autres appelants ne la connaissent pas).
+            contractAddress:
+                data.contractAddress !== undefined
+                    ? data.contractAddress
+                    : (existing.company_infos?.contract_address ?? null),
             administrationType: data.administrationType ?? (existing as any).administration_type ?? null,
             positions: data.positions ?? existing.positions ?? [],
             recruitmentMethod: data.recruitmentMethod ?? existing.recruitment_method,

@@ -76,6 +76,7 @@ interface FormData {
   companyAddress: string
   companyPostalCode: string
   companyCommune: string
+  companyContractAddress: string
   legalRepName: string
   legalRepFunction: string
   legalRepFunctionOther: string
@@ -709,6 +710,7 @@ export default function NeedsAnalysisModal({ entreprise, currentUser, onClose, o
       companyAddress:     entreprise.adresse ?? '',
       companyPostalCode:  initialCompanyInfos?.postalCode ?? '',
       companyCommune:     initialCompanyInfos?.commune ?? '',
+      companyContractAddress: initialCompanyInfos?.contractAddress ?? '',
       legalRepName:       entreprise.representant_legal ?? '',
       legalRepFunction:   initialReferents?.legalReferents?.function ?? '',
       legalRepFunctionOther: '',
@@ -918,6 +920,7 @@ export default function NeedsAnalysisModal({ entreprise, currentUser, onClose, o
       companyDescription: data.companyDescriptionOther || null,
       postalCode:         data.companyPostalCode || null,
       commune:            data.companyCommune || null,
+      contractAddress:    data.companyContractAddress?.trim() || null,
       administrationType: data.administrationType || 'NON_RENSEIGNE',
       positions:          postes.map((p) => ({
         trainingDomain:   p.trainingDomain,
@@ -1074,6 +1077,10 @@ export default function NeedsAnalysisModal({ entreprise, currentUser, onClose, o
                   <InputField id="companyCommune" label="Commune *" error={errors.companyCommune?.message}
                     {...register('companyCommune', { required: 'Champ obligatoire' })} />
                 </div>
+                <InputField id="companyContractAddress" label="Adresse de réalisation du contrat"
+                  placeholder="Ex : 12 rue des Palmiers, Saint-Denis"
+                  hint="Facultatif — lieu où l'apprenti travaillera. À défaut, l'adresse du siège social fait foi."
+                  {...register('companyContractAddress')} />
               </section>
 
               {/* ── Représentant légal ───────────────────────────────────────── */}

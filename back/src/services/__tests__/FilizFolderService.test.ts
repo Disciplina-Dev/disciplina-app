@@ -31,7 +31,13 @@ const manager = { firstName: 'Jane', lastName: 'Doe', mailAddress: 'jane@test.lo
 
 describe('extractFilizEmployer', () => {
     const needsAnalysis: any = {
-        company_infos: { name: 'ENTREPRISE7', siret: '222 222 222 22207' },
+        company_infos: {
+            name: 'ENTREPRISE7',
+            siret: '222 222 222 22207',
+            contract_address: '12 rue du Chantier',
+            postal_code: '97400',
+            commune: 'Saint-Denis',
+        },
         referents: {
             recruitment_referents: { name: 'Marie DURAND', email: 'marie@entreprise.fr' },
             legal_referents: { name: 'Paul MARTIN', email: 'paul@entreprise.fr' },
@@ -49,6 +55,12 @@ describe('extractFilizEmployer', () => {
             contact,
             missionTitle: 'Vendeur',
             missionDescription: 'Accueil client\nCaisse',
+            realizationAddress: {
+                street: '12 rue du Chantier',
+                city: 'Saint-Denis',
+                country: 'France',
+                postcode: '97400',
+            },
         });
     });
 
@@ -81,6 +93,7 @@ describe('extractFilizEmployer', () => {
             contact: undefined,
             missionTitle: undefined,
             missionDescription: undefined,
+            realizationAddress: undefined,
         });
     });
 });
@@ -136,5 +149,34 @@ describe('buildFilizFolderPayload', () => {
             contractType: 'APPRENTICESHIP',
             missionTitle: 'Vendeur',
         });
+    });
+
+    it('sends the AB realization address as the contract location when set', () => {
+        const payload = buildFilizFolderPayload(
+            completeCandidate,
+            {
+                ...employer,
+                realizationAddress: {
+                    street: '12 rue du Chantier',
+                    city: 'Saint-Denis',
+                    country: 'France',
+                    postcode: '97400',
+                },
+            },
+            4,
+            'class-1',
+            manager,
+        );
+        expect(payload.config.folder.contractInformations.realizationAddress).toEqual({
+            street: '12 rue du Chantier',
+            city: 'Saint-Denis',
+            country: 'France',
+            postcode: '97400',
+        });
+    });
+
+    it('leaves the contract location untouched without an AB realization address', () => {
+        const payload = buildFilizFolderPayload(completeCandidate, employer, 4, 'class-1', manager);
+        expect(payload.config.folder.contractInformations.realizationAddress).toBeUndefined();
     });
 });

@@ -107,6 +107,7 @@ function buildCompanyInfos(data: NeedsAnalysisWriteInput, company: Companies, re
         description: data.companyDescription ?? null,
         postal_code: data.postalCode ?? null,
         commune: data.commune ?? null,
+        contract_address: data.contractAddress?.trim() || null,
     };
 }
 
@@ -234,6 +235,7 @@ export function toNeedsAnalysis(doc: NeedsAnalysisDocument) {
                   description: doc.company_infos.description ?? null,
                   postalCode: doc.company_infos.postal_code ?? null,
                   commune: doc.company_infos.commune ?? null,
+                  contractAddress: doc.company_infos.contract_address ?? null,
               }
             : null,
         salerInfo: doc.saler_info ? { id: doc.saler_info.id ?? null, email: doc.saler_info.email ?? null } : null,
