@@ -124,11 +124,12 @@ export const TENANT_DOCUMENTS: Record<Region, TenantDocumentConfig> = {
             {
                 title: 'DISCIPLINA Annemasse : 6 rue du Parc, Blue Business Building, 74100 Annemasse',
                 people: [
-                    'Lorenzo ENCATASSAMY en qualité de Responsable',
+                    'Lorenzo ENCATASSAMY en qualité de Président',
                     'Contact : contact@disciplina-annemasse.fr / 06 73 57 02 44',
                     'Céline Boyer en qualité de Responsable : boyer.responsable@disciplina-annemasse.fr / 0673 57 02 44',
-                    'Céline Boyer en qualité de référente handicap, handicap@disciplina-annemasse.fr, 06 73 57 02 44',
-                    'Céline Boyer en qualité de référente mobilité, mobilite@disciplina-annemasse.fr, 06 73 57 02 44',
+                    'Céline Boyer en qualité de référente handicap : handicap@disciplina-annemasse.fr / 06 73 57 02 44',
+                    'Céline Boyer en qualité de référente mobilité : mobilite@disciplina-annemasse.fr / 06 73 57 02 44',
+                    'Halya Soltani en qualité d\'assistante de direction : soltani.administration@disciplina-annemasse.fr / 06 31 19 63 28',
                     'recrutement@disciplina-annemasse.fr'
                 ],
             },
