@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { FilizService } from '../../../external/filiz/filiz.service';
 import { mintAuthCookies } from '../../../../test/helpers/auth';
 import { env } from '../../../config/env';
+import { getModels } from '../../../db/mongo/tenant';
+import { resetFilizQuotas } from '../filizRateLimit';
+import { AlternantModel } from '../../../db/mongo/schemas/alternant.schema';
 
 const ENDPOINT = `http://localhost:${env.API_PORT}/api/graphql/peda`;
 
@@ -22,224 +26,123 @@ function gqlFetch(auth: { cookieHeader: string; csrfHeader: string }, query: str
 
 const SESSION_FIELDS = `id nom filiere jourCours dateDebut dateFin alternantCount`;
 
-function sessionInput(suffix: string | number, overrides: Record<string, unknown> = {}) {
-    return {
-        nom: `BTS MCO ${suffix} Groupe A`,
-        filiere: 'Management Commercial',
-        jourCours: 'Lundi',
-        dateDebut: '2026-09-01',
-        dateFin: '2027-06-30',
-        ...overrides,
-    };
-}
-
-function alternantInput(suffix: string | number, overrides: Record<string, unknown> = {}) {
-    return {
-        firstName: `Léa-${suffix}`,
-        lastName: `Martin-${suffix}`,
-        session: `LIBRE-${suffix}`,
-        email: `session-lea-${suffix}@test.local`,
-        phone: '0692000000',
-        company: { name: 'Acme SARL', startDate: '2026-09-01', endDate: '2027-06-30' },
-        ...overrides,
-    };
-}
-
 describe('GraphQL peda sessions', () => {
-    it('creates a session and lists it', async () => {
+    afterEach(() => {
+        resetFilizQuotas();
+        vi.restoreAllMocks();
+    });
+
+    it('lists Filiz classes as sessions, with their degree as filière', async () => {
         const auth = pedaAuth();
         const suffix = Date.now();
-        const created = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { ${SESSION_FIELDS} } }`,
-            { input: sessionInput(suffix) },
-        );
-        expect(created.errors).toBeUndefined();
-        expect(created.data.createSession).toMatchObject({
-            nom: `BTS MCO ${suffix} Groupe A`,
-            filiere: 'Management Commercial',
-            jourCours: 'Lundi',
-            alternantCount: 0,
+        const degreeId = `sess-degree-${suffix}`;
+        const classId = `sess-class-${suffix}`;
+        await getModels().FilizDegree.create({
+            _id: degreeId,
+            degree_type: 'TP',
+            title: 'Management Commercial',
+            prepared_title: 'MCO',
+            synced_at: new Date(),
         });
-        expect(created.data.createSession.dateDebut.slice(0, 10)).toBe('2026-09-01');
-        expect(created.data.createSession.dateFin.slice(0, 10)).toBe('2027-06-30');
-
-        const list = await gqlFetch(auth, `{ sessions { ${SESSION_FIELDS} } }`);
-        expect(list.errors).toBeUndefined();
-        expect(list.data.sessions.map((s: { id: string }) => s.id)).toContain(created.data.createSession.id);
+        await getModels().FilizClass.create({
+            _id: classId,
+            degree_id: degreeId,
+            name: `BTS MCO ${suffix} Groupe A`,
+            start_date: '2026-09-01',
+            end_date: '2027-06-30',
+            apprenticeship_contract: true,
+            professionalization_contract: false,
+            synced_at: new Date(),
+        });
+        try {
+            const list = await gqlFetch(auth, `{ sessions { ${SESSION_FIELDS} } }`);
+            expect(list.errors).toBeUndefined();
+            const found = list.data.sessions.find((x: { id: string }) => x.id === classId);
+            expect(found).toMatchObject({
+                nom: `BTS MCO ${suffix} Groupe A`,
+                filiere: 'Management Commercial',
+                jourCours: null,
+                alternantCount: 0,
+            });
+            expect(found.dateDebut.slice(0, 10)).toBe('2026-09-01');
+            expect(found.dateFin.slice(0, 10)).toBe('2027-06-30');
+        } finally {
+            await getModels().FilizClass.deleteOne({ _id: classId });
+            await getModels().FilizDegree.deleteOne({ _id: degreeId });
+        }
     });
 
-    it('rejects creation without required fields and with fin < debut', async () => {
-        const auth = pedaAuth();
-        const missing = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(Date.now(), { nom: '  ' }) },
-        );
-        expect(missing.errors).toBeDefined();
-
-        const inverted = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(Date.now(), { dateDebut: '2027-06-30', dateFin: '2026-09-01' }) },
-        );
-        expect(inverted.errors).toBeDefined();
-        expect(String(inverted.errors[0].message)).toMatch(/postérieure/);
-
-        const badDay = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(Date.now(), { jourCours: 'Funday' }) },
-        );
-        expect(badDay.errors).toBeDefined();
-    });
-
-    it('rejects duplicate session names', async () => {
+    it('counts and lists the alternants whose Filiz folder belongs to the class', async () => {
         const auth = pedaAuth();
         const suffix = Date.now();
-        const first = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(suffix) },
-        );
-        expect(first.errors).toBeUndefined();
-        const dup = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(suffix) },
-        );
-        expect(dup.errors).toBeDefined();
-        expect(String(dup.errors[0].message)).toMatch(/déjà avec ce nom/);
-    });
-
-    it('assigns and unassigns an alternant from the session side', async () => {
-        const auth = pedaAuth();
-        const suffix = Date.now();
-        const session = (
-            await gqlFetch(auth, `mutation($input: CreateSessionInput!) { createSession(input: $input) { id nom } }`, {
-                input: sessionInput(`${suffix}a`),
-            })
-        ).data.createSession;
-        const alternant = (
-            await gqlFetch(
-                auth,
-                `mutation($input: CreateAlternantInput!) { createAlternant(input: $input) { id session sessionId } }`,
-                { input: alternantInput(`${suffix}a`) },
-            )
-        ).data.createAlternant;
-        expect(alternant.sessionId).toBeNull();
-
-        const assigned = await gqlFetch(
-            auth,
-            `mutation($sessionId: ID!, $alternantId: ID!) {
-                assignAlternantToSession(sessionId: $sessionId, alternantId: $alternantId) { id alternantCount }
-            }`,
-            { sessionId: session.id, alternantId: alternant.id },
-        );
-        expect(assigned.errors).toBeUndefined();
-        expect(assigned.data.assignAlternantToSession.alternantCount).toBe(1);
-
-        const members = await gqlFetch(
-            auth,
-            `query($sessionId: ID!) { sessionAlternants(sessionId: $sessionId) { id } }`,
-            {
-                sessionId: session.id,
+        const classId = `sess-class-members-${suffix}`;
+        await getModels().FilizClass.create({
+            _id: classId,
+            degree_id: 'sess-degree',
+            name: `Promo ${suffix}`,
+            start_date: null,
+            end_date: null,
+            apprenticeship_contract: true,
+            professionalization_contract: false,
+            synced_at: new Date(),
+        });
+        const member = await AlternantModel.create({
+            _id: `sess-alt-${suffix}`,
+            first_name: 'Léa',
+            last_name: `Martin-${suffix}`,
+            session: '',
+            session_id: null,
+            filiz: {
+                folder_id: `sess-folder-${suffix}`,
+                class_id: classId,
+                step: 3,
+                start_step: 1,
+                synced_at: new Date(),
             },
-        );
-        expect(members.data.sessionAlternants.map((m: { id: string }) => m.id)).toEqual([alternant.id]);
-
-        // Le libellé de l'alternant suit le nom de la session.
-        const fetched = await gqlFetch(auth, `query($id: ID!) { alternant(id: $id) { session sessionId } }`, {
-            id: alternant.id,
         });
-        expect(fetched.data.alternant).toMatchObject({ session: session.nom, sessionId: session.id });
-
-        const removed = await gqlFetch(
-            auth,
-            `mutation($sessionId: ID!, $alternantId: ID!) {
-                removeAlternantFromSession(sessionId: $sessionId, alternantId: $alternantId) { id alternantCount }
-            }`,
-            { sessionId: session.id, alternantId: alternant.id },
-        );
-        expect(removed.errors).toBeUndefined();
-        expect(removed.data.removeAlternantFromSession.alternantCount).toBe(0);
-    });
-
-    it('creates an alternant directly inside a session via sessionId', async () => {
-        const auth = pedaAuth();
-        const suffix = Date.now();
-        const session = (
-            await gqlFetch(auth, `mutation($input: CreateSessionInput!) { createSession(input: $input) { id nom } }`, {
-                input: sessionInput(`${suffix}b`),
-            })
-        ).data.createSession;
-        const created = await gqlFetch(
-            auth,
-            `mutation($input: CreateAlternantInput!) { createAlternant(input: $input) { id session sessionId } }`,
-            { input: { ...alternantInput(`${suffix}b`), sessionId: session.id } },
-        );
-        expect(created.errors).toBeUndefined();
-        expect(created.data.createAlternant).toMatchObject({ session: session.nom, sessionId: session.id });
-    });
-
-    it('renames the session and resyncs member labels, then deletes it', async () => {
-        const auth = pedaAuth();
-        const suffix = Date.now();
-        const session = (
-            await gqlFetch(auth, `mutation($input: CreateSessionInput!) { createSession(input: $input) { id nom } }`, {
-                input: sessionInput(`${suffix}c`),
-            })
-        ).data.createSession;
-        const alternant = (
-            await gqlFetch(auth, `mutation($input: CreateAlternantInput!) { createAlternant(input: $input) { id } }`, {
-                input: { ...alternantInput(`${suffix}c`), sessionId: session.id },
-            })
-        ).data.createAlternant;
-
-        const renamed = await gqlFetch(
-            auth,
-            `mutation($id: ID!, $input: UpdateSessionInput!) { updateSession(id: $id, input: $input) { id nom } }`,
-            { id: session.id, input: { nom: `BTS MCO ${suffix}c Groupe B` } },
-        );
-        expect(renamed.errors).toBeUndefined();
-        const refetched = await gqlFetch(auth, `query($id: ID!) { alternant(id: $id) { session } }`, {
-            id: alternant.id,
-        });
-        expect(refetched.data.alternant.session).toBe(`BTS MCO ${suffix}c Groupe B`);
-
-        const deleted = await gqlFetch(auth, `mutation($id: ID!) { deleteSession(id: $id) }`, { id: session.id });
-        expect(deleted.data.deleteSession).toBe(true);
-        const gone = await gqlFetch(auth, `query($id: ID!) { session(id: $id) { id } }`, { id: session.id });
-        expect(gone.data.session).toBeNull();
-        // L'alternant survit, désassigné.
-        const survivor = await gqlFetch(auth, `query($id: ID!) { alternant(id: $id) { id sessionId } }`, {
-            id: alternant.id,
-        });
-        expect(survivor.data.alternant.sessionId).toBeNull();
+        try {
+            const res = await gqlFetch(
+                auth,
+                `query($id: ID!) { session(id: $id) { alternantCount } sessionAlternants(sessionId: $id) { id } }`,
+                { id: classId },
+            );
+            expect(res.errors).toBeUndefined();
+            expect(res.data.session.alternantCount).toBe(1);
+            expect(res.data.sessionAlternants.map((m: { id: string }) => m.id)).toEqual([member._id]);
+        } finally {
+            await AlternantModel.deleteOne({ _id: member._id });
+            await getModels().FilizClass.deleteOne({ _id: classId });
+        }
     });
 
     it('treats the search term literally (regex metacharacters are escaped)', async () => {
         const auth = pedaAuth();
         const suffix = Date.now();
-        const created = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            { input: sessionInput(suffix) },
-        );
-        expect(created.errors).toBeUndefined();
-        const id = created.data.createSession.id;
-        const SEARCH = `query($s: String) { sessions(search: $s) { id } }`;
-
-        for (const s of ['.', '.*', '(a+)+$', '[', 'x'.repeat(5000)]) {
-            const started = Date.now();
-            const res = await gqlFetch(auth, SEARCH, { s });
-            expect(res.errors).toBeUndefined();
-            expect(res.data.sessions.map((x: { id: string }) => x.id)).not.toContain(id);
-            expect(Date.now() - started).toBeLessThan(2000);
+        const classId = `sess-class-search-${suffix}`;
+        await getModels().FilizClass.create({
+            _id: classId,
+            degree_id: 'sess-degree',
+            name: `BTS MCO ${suffix} Groupe A`,
+            start_date: null,
+            end_date: null,
+            apprenticeship_contract: true,
+            professionalization_contract: false,
+            synced_at: new Date(),
+        });
+        try {
+            const SEARCH = `query($s: String) { sessions(search: $s) { id } }`;
+            for (const s of ['.', '.*', '(a+)+$', '[', 'x'.repeat(5000)]) {
+                const started = Date.now();
+                const res = await gqlFetch(auth, SEARCH, { s });
+                expect(res.errors).toBeUndefined();
+                expect(res.data.sessions.map((x: { id: string }) => x.id)).not.toContain(classId);
+                expect(Date.now() - started).toBeLessThan(2000);
+            }
+            const hit = await gqlFetch(auth, SEARCH, { s: `MCO ${suffix}` });
+            expect(hit.data.sessions.map((x: { id: string }) => x.id)).toContain(classId);
+        } finally {
+            await getModels().FilizClass.deleteOne({ _id: classId });
         }
-
-        const hit = await gqlFetch(auth, SEARCH, { s: `MCO ${suffix}` });
-        expect(hit.data.sessions.map((x: { id: string }) => x.id)).toContain(id);
     });
 
     it('forbids other employee roles without permission', async () => {
@@ -247,5 +150,274 @@ describe('GraphQL peda sessions', () => {
         const forbidden = await gqlFetch(commercial, `{ sessions { id } }`);
         expect(forbidden.errors).toBeDefined();
         expect(String(forbidden.errors[0].message)).toMatch(/Forbidden/);
+    });
+
+    describe('renameSession', () => {
+        const RENAME = `mutation($id: ID!, $nom: String!) { renameSession(id: $id, nom: $nom) { id nom } }`;
+
+        async function withClass(run: (classId: string) => Promise<void>) {
+            const classId = `sess-rename-${Date.now()}`;
+            await getModels().FilizClass.create({
+                _id: classId,
+                degree_id: 'sess-degree',
+                name: 'Ancien nom',
+                start_date: null,
+                end_date: null,
+                apprenticeship_contract: true,
+                professionalization_contract: false,
+                synced_at: new Date(),
+            });
+            try {
+                await run(classId);
+            } finally {
+                await getModels().FilizClass.deleteOne({ _id: classId });
+            }
+        }
+
+        it('GETs the class, PATCHes the full payload with the new name and updates the local mirror', async () => {
+            await withClass(async (classId) => {
+                const current = {
+                    degreeId: 'sess-degree',
+                    classId,
+                    className: 'Ancien nom',
+                    startDate: '09/01/2026',
+                    endDate: '06/30/2027',
+                    classStudyConfig: { degreeAmount: '10000' },
+                };
+                vi.spyOn(FilizService.prototype, 'getClass').mockResolvedValue(current as any);
+                const patch = vi.spyOn(FilizService.prototype, 'updateClass').mockResolvedValue(classId);
+
+                const res = await gqlFetch(pedaAuth(), RENAME, { id: classId, nom: '  Nouveau nom  ' });
+                expect(res.errors).toBeUndefined();
+                expect(res.data.renameSession).toEqual({ id: classId, nom: 'Nouveau nom' });
+
+                const sent = patch.mock.calls[0][0];
+                expect(sent).toMatchObject({ classId, className: 'Nouveau nom', startDate: '09/01/2026' });
+                expect(sent).not.toHaveProperty('degreeId');
+                expect((await getModels().FilizClass.findOne({ _id: classId }).lean())?.name).toBe('Nouveau nom');
+            });
+        });
+
+        it('leaves the local class untouched when Filiz rejects the PATCH', async () => {
+            await withClass(async (classId) => {
+                vi.spyOn(FilizService.prototype, 'getClass').mockResolvedValue({
+                    classId,
+                    className: 'Ancien nom',
+                } as any);
+                vi.spyOn(FilizService.prototype, 'updateClass').mockResolvedValue(null);
+
+                const res = await gqlFetch(pedaAuth(), RENAME, { id: classId, nom: 'Nouveau nom' });
+                expect(res.errors).toBeDefined();
+                expect((await getModels().FilizClass.findOne({ _id: classId }).lean())?.name).toBe('Ancien nom');
+            });
+        });
+
+        it('rejects an empty name without calling Filiz', async () => {
+            await withClass(async (classId) => {
+                const get = vi.spyOn(FilizService.prototype, 'getClass');
+                const res = await gqlFetch(pedaAuth(), RENAME, { id: classId, nom: '   ' });
+                expect(res.errors).toBeDefined();
+                expect(get).not.toHaveBeenCalled();
+            });
+        });
+
+        it('forbids other employee roles', async () => {
+            const commercial = mintAuthCookies({
+                id: 3,
+                email: 'com@test.local',
+                role: 'COMMERCIAL',
+                permission: 'GUEST',
+            });
+            const res = await gqlFetch(commercial, RENAME, { id: 'x', nom: 'y' });
+            expect(String(res.errors[0].message)).toMatch(/Forbidden/);
+        });
+    });
+
+    describe('createSession', () => {
+        const CREATE = `mutation($input: CreateSessionInput!) { createSession(input: $input) { id nom filiere dateDebut dateFin } }`;
+        const degreeId = 'sess-create-degree';
+        const classId = 'sess-create-class';
+        const input = {
+            degreeId,
+            nom: '  BTS MCO 2026  ',
+            dateDebut: '2026-09-01',
+            dateFin: '2027-06-30',
+            subjectValidation: true,
+        };
+
+        async function withDegree(run: () => Promise<void>) {
+            await getModels().FilizDegree.create({
+                _id: degreeId,
+                degree_type: 'BTS',
+                title: 'BTS MCO',
+                prepared_title: 'BTS MCO',
+                synced_at: new Date(),
+            });
+            try {
+                await run();
+            } finally {
+                await getModels().FilizDegree.deleteOne({ _id: degreeId });
+                await getModels().FilizClass.deleteOne({ _id: classId });
+            }
+        }
+
+        it('POSTs the Filiz payload (MM/DD/YYYY, optional blocks omitted) and mirrors the class', async () => {
+            await withDegree(async () => {
+                const post = vi.spyOn(FilizService.prototype, 'createClass').mockResolvedValue(classId);
+                vi.spyOn(FilizService.prototype, 'getClass').mockResolvedValue({
+                    degreeId,
+                    classId,
+                    className: 'BTS MCO 2026',
+                    startDate: '09/01/2026',
+                    endDate: '06/30/2027',
+                } as any);
+
+                const res = await gqlFetch(pedaAuth(), CREATE, { input });
+                expect(res.errors).toBeUndefined();
+                expect(res.data.createSession).toMatchObject({ id: classId, nom: 'BTS MCO 2026', filiere: 'BTS MCO' });
+
+                expect(post.mock.calls[0][0]).toEqual({
+                    degreeId,
+                    className: 'BTS MCO 2026',
+                    startDate: '09/01/2026',
+                    endDate: '06/30/2027',
+                    classStudyConfig: { subjectValidation: true },
+                });
+                expect((await getModels().FilizClass.findOne({ _id: classId }).lean())?.degree_id).toBe(degreeId);
+            });
+        });
+
+        it('sends overrides only when filled', async () => {
+            await withDegree(async () => {
+                const post = vi.spyOn(FilizService.prototype, 'createClass').mockResolvedValue(classId);
+                vi.spyOn(FilizService.prototype, 'getClass').mockResolvedValue({
+                    degreeId,
+                    classId,
+                    className: 'X',
+                } as any);
+
+                await gqlFetch(pedaAuth(), CREATE, {
+                    input: {
+                        ...input,
+                        generalEducationDuration: '300',
+                        headTeacher: { firstName: 'Jo', lastName: 'Doe', mailAddress: 'jo@doe.fr' },
+                        realizationAddress: { city: 'Paris', street: '  ', postcode: '75012' },
+                    },
+                });
+                expect(post.mock.calls[0][0]).toMatchObject({
+                    classStudyConfig: {
+                        subjectValidation: true,
+                        professionalizationContractConfig: { generalEducationDuration: '300' },
+                    },
+                    headTeacher: { firstName: 'Jo', lastName: 'Doe', mailAddress: 'jo@doe.fr' },
+                    realizationAddress: { city: 'Paris', postcode: '75012' },
+                });
+                expect(post.mock.calls[0][0]).not.toHaveProperty('referentTeacher');
+                expect((post.mock.calls[0][0] as any).realizationAddress).not.toHaveProperty('street');
+            });
+        });
+
+        it('errors and mirrors nothing when Filiz refuses the creation', async () => {
+            await withDegree(async () => {
+                vi.spyOn(FilizService.prototype, 'createClass').mockResolvedValue(null);
+                const res = await gqlFetch(pedaAuth(), CREATE, { input });
+                expect(res.errors).toBeDefined();
+                expect(await getModels().FilizClass.findOne({ _id: classId }).lean()).toBeNull();
+            });
+        });
+
+        it.each([
+            ['empty name', { nom: '  ' }],
+            ['end before start', { dateFin: '2026-08-01' }],
+            ['unknown degree', { degreeId: 'nope' }],
+        ])('rejects %s without calling Filiz', async (_label, patch) => {
+            await withDegree(async () => {
+                const post = vi.spyOn(FilizService.prototype, 'createClass');
+                const res = await gqlFetch(pedaAuth(), CREATE, { input: { ...input, ...patch } });
+                expect(res.errors).toBeDefined();
+                expect(post).not.toHaveBeenCalled();
+            });
+        });
+
+        it('forbids other employee roles', async () => {
+            const commercial = mintAuthCookies({
+                id: 3,
+                email: 'com@test.local',
+                role: 'COMMERCIAL',
+                permission: 'GUEST',
+            });
+            const res = await gqlFetch(commercial, CREATE, { input });
+            expect(String(res.errors[0].message)).toMatch(/Forbidden/);
+        });
+    });
+
+    it('lists degrees for the creation form', async () => {
+        await getModels().FilizDegree.create({
+            _id: 'sess-list-degree',
+            degree_type: 'BTS',
+            title: 'Formation liste',
+            prepared_title: 'x',
+            synced_at: new Date(),
+        });
+        try {
+            const res = await gqlFetch(pedaAuth(), `{ sessionDegrees { id title } }`);
+            expect(res.errors).toBeUndefined();
+            expect(res.data.sessionDegrees).toContainEqual({ id: 'sess-list-degree', title: 'Formation liste' });
+        } finally {
+            await getModels().FilizDegree.deleteOne({ _id: 'sess-list-degree' });
+        }
+    });
+
+    describe('syncSessionReference', () => {
+        const SYNC = `mutation { syncSessionReference { degrees classes } }`;
+        const degreeId = 'sess-sync-degree';
+        const classId = 'sess-sync-class';
+
+        afterEach(async () => {
+            await getModels().FilizDegree.deleteOne({ _id: degreeId });
+            await getModels().FilizClass.deleteOne({ _id: classId });
+        });
+
+        it('upserts degrees and classes from Filiz and exposes them', async () => {
+            vi.spyOn(FilizService.prototype, 'getDegreesInfos').mockResolvedValue([
+                { degreeId, degreeType: 'BTS', exactDegreeTitle: 'Formation sync', preparedTitleName: 'x' } as any,
+            ]);
+            vi.spyOn(FilizService.prototype, 'getClassInfos').mockResolvedValue([
+                { degreeId, classId, className: 'Promo sync' } as any,
+            ]);
+
+            const res = await gqlFetch(pedaAuth(), SYNC);
+            expect(res.errors).toBeUndefined();
+            expect(res.data.syncSessionReference).toEqual({ degrees: 1, classes: 1 });
+
+            const degrees = await gqlFetch(pedaAuth(), `{ sessionDegrees { id title } }`);
+            expect(degrees.data.sessionDegrees).toContainEqual({ id: degreeId, title: 'Formation sync' });
+            expect((await getModels().FilizClass.findOne({ _id: classId }).lean())?.name).toBe('Promo sync');
+        });
+
+        it('rate limits a second sync inside the window without calling Filiz again', async () => {
+            const get = vi.spyOn(FilizService.prototype, 'getDegreesInfos').mockResolvedValue([]);
+            await gqlFetch(pedaAuth(), SYNC);
+            const second = await gqlFetch(pedaAuth(), SYNC);
+            expect(String(second.errors[0].message)).toMatch(/Trop de requêtes vers Filiz/);
+            expect(get).toHaveBeenCalledTimes(1);
+        });
+
+        it('errors when Filiz is unreachable', async () => {
+            vi.spyOn(FilizService.prototype, 'getDegreesInfos').mockResolvedValue(null);
+            const res = await gqlFetch(pedaAuth(), SYNC);
+            expect(res.errors).toBeDefined();
+        });
+
+        it('forbids other employee roles', async () => {
+            const commercial = mintAuthCookies({
+                id: 3,
+                email: 'com@test.local',
+                role: 'COMMERCIAL',
+                permission: 'GUEST',
+            });
+            const res = await gqlFetch(commercial, SYNC);
+            expect(String(res.errors[0].message)).toMatch(/Forbidden/);
+        });
     });
 });

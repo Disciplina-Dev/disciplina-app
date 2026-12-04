@@ -20,12 +20,12 @@ interface MailTemplatesStore {
   loaded: boolean
   error: string | null
   load: (force?: boolean) => Promise<void>
-  add: (data: MailTemplateInput, file?: File | null) => Promise<void>
-  update: (id: string, data: MailTemplateInput, file?: File | null, removeAttachment?: boolean) => Promise<void>
+  add: (data: MailTemplateInput, files?: File[]) => Promise<void>
+  update: (id: string, data: MailTemplateInput, files?: File[], removedAttachmentIds?: string[]) => Promise<void>
   remove: (id: string) => Promise<void>
   setSignature: (file: File) => Promise<void>
   removeSignature: () => Promise<void>
-  resolveAttachment: (id: string) => Promise<MailAttachment>
+  resolveAttachments: (id: string) => Promise<MailAttachment[]>
 }
 
 function createMailTemplatesStore(scope: MailTemplatesScope) {
@@ -53,16 +53,18 @@ function createMailTemplatesStore(scope: MailTemplatesScope) {
       }
     },
 
-    add: async (data, file) => {
+    add: async (data, files) => {
       let tpl = await api.createTemplate(scope, data)
-      if (file) tpl = await api.uploadTemplateAttachment(tpl.id, file)
+      if (files?.length) tpl = await api.uploadTemplateAttachments(tpl.id, files)
       set((s) => ({ templates: [...s.templates, tpl] }))
     },
 
-    update: async (id, data, file, removeAttachment) => {
+    update: async (id, data, files, removedAttachmentIds) => {
       let tpl = await api.updateTemplate(id, data)
-      if (removeAttachment) tpl = await api.deleteTemplateAttachment(id)
-      if (file) tpl = await api.uploadTemplateAttachment(id, file)
+      for (const attachmentId of removedAttachmentIds ?? []) {
+        tpl = await api.deleteTemplateAttachment(id, attachmentId)
+      }
+      if (files?.length) tpl = await api.uploadTemplateAttachments(id, files)
       set((s) => ({ templates: s.templates.map((t) => (t.id === id ? tpl : t)) }))
     },
 
@@ -81,7 +83,7 @@ function createMailTemplatesStore(scope: MailTemplatesScope) {
       set({ signatureImage: '' })
     },
 
-    resolveAttachment: async (id) => api.resolveTemplateAttachment(id),
+    resolveAttachments: async (id) => api.resolveTemplateAttachments(id),
   }))
 }
 

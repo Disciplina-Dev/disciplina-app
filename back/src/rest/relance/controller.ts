@@ -281,13 +281,13 @@ export async function sendBulkRelance(req: AuthRequest, res: Response): Promise<
         return;
     }
 
-    // Pièce jointe éventuelle (décompressée depuis Drive) — best-effort.
+    // Pièces jointes éventuelles (décompressées depuis Drive) — best-effort.
     let attachments: { filename: string; contentType: string; content: string }[] | undefined;
-    if (template.attachment) {
+    if (template.attachments.length > 0) {
         try {
-            attachments = [await mailTemplateService.resolveAttachment(req.user.id, templateId)];
+            attachments = await mailTemplateService.resolveAttachments(req.user.id, templateId);
         } catch (err) {
-            logger.error({ err, templateId }, '[relance] attachment resolve failed');
+            logger.error({ err, templateId }, '[relance] attachments resolve failed');
         }
     }
 

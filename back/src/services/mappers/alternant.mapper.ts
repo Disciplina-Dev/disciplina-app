@@ -18,6 +18,10 @@ export function alternantToGql(a: Alternant): object {
                   address: a.company.address ?? null,
                   mentorName: a.company.mentor_name ?? null,
                   mentorEmail: a.company.mentor_email ?? null,
+                  siret: a.company.siret ?? null,
+                  opco: a.company.opco ?? null,
+                  contactEmail: a.company.contact_email ?? null,
+                  contactPhone: a.company.contact_phone ?? null,
                   startDate: a.company.start_date ? new Date(a.company.start_date).toISOString() : null,
                   endDate: a.company.end_date ? new Date(a.company.end_date).toISOString() : null,
               }
@@ -44,8 +48,13 @@ export function alternantToGql(a: Alternant): object {
             avenantSignedAt: c.avenant_signed_at ? new Date(c.avenant_signed_at).toISOString() : null,
             opcoDeclaredAt: c.opco_declared_at ? new Date(c.opco_declared_at).toISOString() : null,
         })),
+        // Folder Filiz encore à son étape de départ : dossier pas fini de remplir.
+        filizInProgress: !a.archived_at && a.filiz?.start_step != null && a.filiz.step === a.filiz.start_step,
         archived: a.archived_at != null,
         archivedAt: a.archived_at ? new Date(a.archived_at).toISOString() : null,
+        // Les archives antérieures au champ n'ont pas de raison : elles
+        // provenaient toutes d'une rupture « quitte la formation ».
+        archiveReason: a.archived_at != null ? (a.archive_reason ?? 'rupture') : null,
         createdAt: a.created_at ? new Date(a.created_at).toISOString() : null,
         updatedAt: a.updated_at ? new Date(a.updated_at).toISOString() : null,
     };

@@ -3,6 +3,7 @@ import { pedaGraphqlClient, candidateGraphqlClient } from '@/graphql/client'
 import { CHECK_CANDIDATE_EMAIL, GET_CANDIDATE_BY_ID } from '@/graphql/queries'
 import type {
   Alternant,
+  AlternantArchiveReason,
   AlternantSequence,
   AlternantSequenceType,
   CreateAlternantInput,
@@ -26,6 +27,10 @@ const ALTERNANT_FIELDS = gql`
       address
       mentorName
       mentorEmail
+      siret
+      opco
+      contactEmail
+      contactPhone
       startDate
       endDate
     }
@@ -47,8 +52,10 @@ const ALTERNANT_FIELDS = gql`
       avenantSignedAt
       opcoDeclaredAt
     }
+    filizInProgress
     archived
     archivedAt
+    archiveReason
     createdAt
     updatedAt
   }
@@ -177,8 +184,8 @@ const UNLINK_ALTERNANT = gql`
 `
 
 const ARCHIVE_ALTERNANT = gql`
-  mutation ArchiveAlternant($id: ID!) {
-    archiveAlternant(id: $id) {
+  mutation ArchiveAlternant($id: ID!, $reason: AlternantArchiveReason!) {
+    archiveAlternant(id: $id, reason: $reason) {
       ...AlternantFields
     }
   }
@@ -358,6 +365,10 @@ export interface CompanyForm {
   address?: string | null
   mentorName?: string | null
   mentorEmail?: string | null
+  siret?: string | null
+  opco?: string | null
+  contactEmail?: string | null
+  contactPhone?: string | null
   startDate: string
   endDate?: string | null
 }
@@ -382,8 +393,11 @@ export async function unlinkAlternant(id: string, otherId: string): Promise<Alte
   return unwrap<{ unlinkAlternant: Alternant | null }>(res).unlinkAlternant
 }
 
-export async function archiveAlternant(id: string): Promise<Alternant | null> {
-  const res = await pedaGraphqlClient.mutation(ARCHIVE_ALTERNANT, { id })
+export async function archiveAlternant(
+  id: string,
+  reason: AlternantArchiveReason = 'rupture',
+): Promise<Alternant | null> {
+  const res = await pedaGraphqlClient.mutation(ARCHIVE_ALTERNANT, { id, reason })
   return unwrap<{ archiveAlternant: Alternant | null }>(res).archiveAlternant
 }
 
@@ -462,6 +476,33 @@ export interface CandidateAutofill {
   lastName: string
   email: string
   phone: string
+}
+
+export interface CandidateEmployer {
+  name: string | null
+  siret: string | null
+  opco: string | null
+  address: string | null
+  mentorName: string | null
+  contactName: string | null
+  contactEmail: string | null
+  contactPhone: string | null
+  startDate: string | null
+  sessionId: string | null
+}
+
+const GET_CANDIDATE_EMPLOYER = `
+  query CandidateEmployer($candidateId: ID!) {
+    candidateEmployer(candidateId: $candidateId) {
+      name siret opco address mentorName contactName contactEmail contactPhone startDate sessionId
+    }
+  }
+`
+
+/** Entreprise du contrat du candidat (même chaîne offre → besoin entreprise que le dossier Filiz). */
+export async function fetchCandidateEmployer(candidateId: string): Promise<CandidateEmployer | null> {
+  const res = await pedaGraphqlClient.query(GET_CANDIDATE_EMPLOYER, { candidateId }, { requestPolicy: 'network-only' })
+  return unwrap<{ candidateEmployer: CandidateEmployer | null }>(res).candidateEmployer
 }
 
 /** Auto-remplissage Identité depuis une fiche candidat (recherche par email). */

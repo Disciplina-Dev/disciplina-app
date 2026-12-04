@@ -17,10 +17,21 @@ export interface CalendarEvent {
   meetingLink?: string;
   /** Email de l'invité (confirmation / relance). */
   attendeeEmail?: string;
+  /** Prénom de l'invité (saisie libre, utilisé par la recherche). Absent des créneaux historiques. */
+  attendeeFirstName?: string;
+  /** Nom de l'invité (saisie libre, utilisé par la recherche). Absent des créneaux historiques. */
+  attendeeLastName?: string;
   /** Présence : 'arrived' (venu), 'noshow' (pas venu), 'postponed' (reporté), 'declined' (décliné). */
   attendance?: Attendance;
   /** Marqué comme entretien (compté dans les KPI RH). */
   isInterview?: boolean;
+  /**
+   * Créneau occupé par l'entretien d'un RH du même secteur (#1241) : il bloque
+   * l'agenda mais ne s'édite pas depuis ici.
+   */
+  isOccupation?: boolean;
+  /** RH dont l'entretien occupe le créneau (absent pour ses propres créneaux). */
+  occupationOwnerName?: string;
 }
 
 export type Attendance = 'arrived' | 'noshow' | 'postponed' | 'declined';
@@ -36,6 +47,10 @@ export interface CalendarEventInput {
   meetingLink?: string;
   /** Email de l'invité : si fourni, un mail de confirmation est envoyé à la création. */
   attendeeEmail?: string;
+  /** Prénom de l'invité (optionnel, saisie libre — sert à la recherche). */
+  attendeeFirstName?: string;
+  /** Nom de l'invité (optionnel, saisie libre — sert à la recherche). */
+  attendeeLastName?: string;
   /** Marqué comme entretien (compté dans les KPI RH). */
   isInterview?: boolean;
 }
@@ -124,5 +139,14 @@ export async function deleteCalendarEvent(id: string, ownerId?: number): Promise
 /** Marque la présence de l'invité. 'noshow' déclenche un mail de relance avec le lien de réservation. */
 export async function setEventAttendance(id: string, status: Attendance, ownerId?: number): Promise<CalendarEvent> {
   const res = await calFetch(`/events/${id}/attendance${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+  return ((await res.json()) as { event: CalendarEvent }).event;
+}
+
+/**
+ * « Reporté » d'un entretien : déplace le créneau à la nouvelle date/heure (`start`/`end`
+ * ISO) puis le marque reporté côté serveur.
+ */
+export async function reportCalendarEvent(id: string, start: string, end: string, ownerId?: number): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}/report${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ start, end }) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }

@@ -154,6 +154,42 @@ export const GET_COMPANY_STATS = gql`
   }
 `
 
+export const GET_COMPANY = gql`
+  query GetCompany($id: Int!) {
+    company(id: $id) {
+      company {
+        id
+        userID
+        legalReferent
+        name
+        phone
+        email
+        address
+        sector
+        mainActivity
+        siret
+        siren
+        idcc
+        ape
+        notes
+        conclusion
+        status
+        relanceDate
+        createdAt
+        relanceType
+        relanceTemplateId
+        relanceChannel
+      }
+      salePerson {
+        id
+        email
+        firstName
+        lastName
+      }
+    }
+  }
+`
+
 export const GET_COMPANY_BY_SIRET = gql`
   query GetCompanyBySiret($siret: String!) {
     companyBySiret(siret: $siret) {
@@ -417,6 +453,11 @@ const CANDIDATE_FIELDS = gql`
     tpTypes
     trainingSite
     trainingSites
+    immersionCompanyId
+    immersionCompanyName
+    immersionStartDate
+    immersionEndDate
+    immersionConventionNumber
     contractOfferId
     contractCompanyId
     contractCompanyName
@@ -617,7 +658,7 @@ export const GET_CANDIDATE_BY_ID = gql`
       immersionCompanyId
       immersionCompanyName
       immersionConventionNumber
-      immersionSchedule { day startHour endHour }
+      immersionSchedule { day morningStartHour morningEndHour afternoonStartHour afternoonEndHour }
       contractOfferId
       contractCompanyId
       contractCompanyName
@@ -648,6 +689,7 @@ export const GET_CANDIDATE_BY_ID = gql`
         hadApprenticeshipContract
         apprenticeshipContractDetails
         description
+        descriptionLocked
       }
       emergencyContact { lastName firstName relationship phone email }
       consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
@@ -758,7 +800,7 @@ export const UPDATE_CANDIDATE = gql`
       immersionCompanyId
       immersionCompanyName
       immersionConventionNumber
-      immersionSchedule { day startHour endHour }
+      immersionSchedule { day morningStartHour morningEndHour afternoonStartHour afternoonEndHour }
       contractOfferId
       contractCompanyId
       contractCompanyName
@@ -793,6 +835,7 @@ export const UPDATE_CANDIDATE = gql`
         hadApprenticeshipContract
         apprenticeshipContractDetails
         description
+        descriptionLocked
       }
       emergencyContact { lastName firstName relationship phone email }
       consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
@@ -875,6 +918,18 @@ export const UPDATE_CANDIDATE = gql`
   }
 `
 
+export const UPDATE_CANDIDATE_DESCRIPTION = gql`
+  mutation UpdateCandidateDescription($id: String!, $description: String, $descriptionLocked: Boolean) {
+    updateCandidateDescription(id: $id, description: $description, descriptionLocked: $descriptionLocked) {
+      id
+      identity {
+        description
+        descriptionLocked
+      }
+    }
+  }
+`
+
 export const CREATE_CANDIDATE = gql`
   mutation CreateCandidate($input: CreateCandidateInput!) {
     createCandidate(input: $input) {
@@ -898,6 +953,7 @@ export const CREATE_CANDIDATE = gql`
         age
         sex
         description
+        descriptionLocked
       }
       emergencyContact { lastName firstName relationship phone email }
       consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
@@ -945,7 +1001,7 @@ export const GET_CANDIDATE_FULL = gql`
       immersionCompanyId
       immersionCompanyName
       immersionConventionNumber
-      immersionSchedule { day startHour endHour }
+      immersionSchedule { day morningStartHour morningEndHour afternoonStartHour afternoonEndHour }
       contractOfferId
       contractCompanyId
       contractCompanyName
@@ -965,11 +1021,15 @@ export const GET_CANDIDATE_FULL = gql`
         dateOfBirth
         placeOfBirth
         departmentOfBirth
+        bornInFrance
+        nationality
+        residencePermit
         age
         sex
         address
         postalCode
         city
+        country
         drivingLicenseB
         hasVehicle
         transportMeans
@@ -977,6 +1037,7 @@ export const GET_CANDIDATE_FULL = gql`
         hadApprenticeshipContract
         apprenticeshipContractDetails
         description
+        descriptionLocked
       }
       emergencyContact { lastName firstName relationship phone email }
       consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
@@ -1087,7 +1148,7 @@ export const UPDATE_CANDIDATE_FULL = gql`
       immersionCompanyId
       immersionCompanyName
       immersionConventionNumber
-      immersionSchedule { day startHour endHour }
+      immersionSchedule { day morningStartHour morningEndHour afternoonStartHour afternoonEndHour }
       contractOfferId
       contractCompanyId
       contractCompanyName
@@ -1118,6 +1179,7 @@ export const UPDATE_CANDIDATE_FULL = gql`
         hadApprenticeshipContract
         apprenticeshipContractDetails
         description
+        descriptionLocked
       }
       emergencyContact { lastName firstName relationship phone email }
       consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
@@ -1319,6 +1381,7 @@ export const MATCH_OFFER = gql`
       hasVehicle
       professionalExperience
       status
+      isActive
       localisation
       sector
       softSkills
@@ -1334,6 +1397,7 @@ export const MATCH_OFFER = gql`
         status
         description
         identityDescription
+        descriptionLocked
         comment
         cvWebview
         hasCv
@@ -1391,6 +1455,14 @@ export const CREATE_MATCH_SESSION = gql`
   }
 `
 
+export const DISMISS_SUGGESTED_CANDIDATE = gql`
+  mutation DismissSuggestedCandidate($offerId: String!, $candidateId: String!) {
+    dismissSuggestedCandidate(offerId: $offerId, candidateId: $candidateId) {
+      id
+    }
+  }
+`
+
 export const ADD_CANDIDATE_TO_OFFER = gql`
   mutation AddCandidateToOffer($offerId: String!, $candidateId: String!) {
     addCandidateToOffer(offerId: $offerId, candidateId: $candidateId) {
@@ -1407,6 +1479,7 @@ export const ADD_CANDIDATE_TO_OFFER = gql`
         status
         description
         identityDescription
+        descriptionLocked
         cvWebview
         hasCv
         isRupture
@@ -1437,6 +1510,7 @@ export const ADD_MANUAL_PROPOSED_CANDIDATE = gql`
         email
         description
         identityDescription
+        descriptionLocked
         interviewLocation
         bookedInterviewSlot
         interviewConclusion
@@ -1469,6 +1543,7 @@ export const ADD_MANUAL_PROPOSED_CANDIDATE_FOR_IMMERSION = gql`
         email
         description
         identityDescription
+        descriptionLocked
         immersionStartDate
         immersionEndDate
         immersionLocation
@@ -1555,6 +1630,15 @@ export const UPDATE_OFFER = gql`
   }
 `
 
+export const UPDATE_OFFER_ACTIVE = gql`
+  mutation UpdateOfferActive($id: String!, $active: Boolean) {
+    updateOfferActive(id: $id, active: $active) {
+      id
+      isActive
+    }
+  }
+`
+
 export const UNMATCH_OFFER = gql`
   mutation UnmatchOffer($id: String!) {
     unmatchOffer(id: $id) {
@@ -1622,6 +1706,7 @@ export const UPDATE_MATCHED_CANDIDATE_STATUS = gql`
         status
         description
         identityDescription
+        descriptionLocked
         cvWebview
       }
     }
@@ -1660,6 +1745,7 @@ export const OFFERS_BY_NEEDS_ANALYSIS = gql`
       hasVehicle
       professionalExperience
       status
+      isActive
       localisation
       sector
       title
@@ -1698,6 +1784,19 @@ export const GET_CANDIDATE_SENT_COMPANIES = gql`
   }
 `
 
+export const GET_CANDIDATE_MATCH_PROPOSITIONS = gql`
+  query GetCandidateMatchPropositions($candidateId: String!) {
+    candidateMatchPropositions(candidateId: $candidateId) {
+      offerId
+      companyName
+      status
+      title
+      jobRole
+      needsAnalysisId
+    }
+  }
+`
+
 export const GET_CANDIDATE_HISTORY = gql`
   query CandidateHistory($candidateId: String!) {
     candidateHistory(candidateId: $candidateId) {
@@ -1706,6 +1805,29 @@ export const GET_CANDIDATE_HISTORY = gql`
       description
       ownerEmail
       createdAt
+    }
+  }
+`
+
+export const GET_CANDIDATE_CONSENT_HISTORY = gql`
+  query CandidateConsentHistory($candidateId: String!) {
+    candidateConsentHistory(candidateId: $candidateId) {
+      id
+      consentType
+      action
+      consentVersion
+      source
+      recordedByName
+      recordedAt
+    }
+  }
+`
+
+export const WITHDRAW_CANDIDATE_CONSENT = gql`
+  mutation WithdrawCandidateConsent($id: String!, $types: [ConsentType!]!) {
+    withdrawCandidateConsent(id: $id, types: $types) {
+      id
+      consentments { dataProcessing dataSharing aiProcessing photoProcessing consentDate consentVersion }
     }
   }
 `
@@ -1813,17 +1935,29 @@ export const GET_NEEDS_ANALYSES_PAGE = gql`
   }
 `
 
-export const GET_OFFERS_IMMERSION_MAP = gql`
-  query GetOffersImmersionMap {
-    offers {
+export const GET_OFFERS_DIRECTORY = gql`
+  query GetOffersDirectory {
+    offers(includeClosed: true) {
       id
       needsAnalysisId
-      proposedCandidate {
+      title
+      jobRole
+      status
+      isActive
+      localisation
+      desiredTp {
+        tpType
+      }
+      salerInfo {
+        id
+        email
+      }
+      matchedCandidate {
         id
         fullName
         status
       }
-      matchedCandidate {
+      proposedCandidate {
         id
         fullName
         status
@@ -2155,7 +2289,7 @@ export const GET_IMMERSING_CANDIDATES_MAP = gql`
           immersionCompanyId
           immersionCompanyName
           immersionConventionNumber
-          immersionSchedule { day startHour endHour }
+          immersionSchedule { day morningStartHour morningEndHour afternoonStartHour afternoonEndHour }
           identity {
             fullName
           }

@@ -19,13 +19,31 @@ import { computeAge } from '../utils/age';
 import { offerTpCodes } from './mappers/offer.mapper';
 import { CandidateHistoryService } from './CandidateHistoryService';
 import { offerZones, candidateZones } from '../utils/zone';
+import { activitySectorFilter, candidateWantsOfferSector } from '../utils/activitySector';
 import { NotificationService } from './NotificationService';
 import { buildCandidateSummary } from './buildCandidateSummary';
 import { UserRepository } from '../repositories/mysql/UserRepository';
 import { CompanyRepository } from '../repositories/mysql/CompanyRepository';
 import { UserRowJoined } from '../types/db-rows.types';
 import { logger } from '../external/logger';
+import { QuestionnaireRepository } from '../repositories/mongo/QuestionnaireRepository';
+import { CandidateHistoryRepository } from '../repositories/mongo/CandidateHistoryRepository';
+import { NotificationRepository } from '../repositories/mongo/NotificationRepository';
+import { AlternantRepository } from '../repositories/mongo/AlternantRepository';
+import { ExternalAccessRepository } from '../repositories/mysql/ExternalAccessRepository';
+import { GoogleDriveService, extractDriveFileId } from '../external/google/drive.service';
 import { encryptSsn, MASKED_SSN } from '../external/crypto/ssn-cipher';
+import { decryptHealthIfNeeded } from '../external/crypto/health-cipher';
+import { encryptCandidateHealth } from './candidateHealthFields';
+import { ConsentType } from './consentGuard';
+
+/** Sous-ensemble de GoogleDriveService nécessaire à l'effacement. */
+export type DriveEraser = Pick<GoogleDriveService, 'deleteFile'>;
+
+function isDriveNotFound(error: unknown): boolean {
+    const e = error as { code?: number | string; status?: number; response?: { status?: number } };
+    return e?.code === 404 || e?.code === '404' || e?.status === 404 || e?.response?.status === 404;
+}
 
 function encryptIdentitySsn(identity?: Candidate['identity']): void {
     if (!identity || typeof identity.social_security_number !== 'string') return;
@@ -76,6 +94,30 @@ export class CandidateService {
     async findById(id: string): Promise<Candidate | null> {
         const candidate = await this.repository.findById(id);
         return candidate ? this.refreshAvailability(candidate) : null;
+    }
+
+    /**
+     * État courant de la description, sans effet de bord. Utilisé par les
+     * écritures externes (proposition matching) pour respecter le verrou.
+     */
+    async getDescriptionState(id: string): Promise<{ description?: string; locked: boolean } | null> {
+        const candidate = await this.repository.findById(id);
+        if (!candidate) return null;
+        return {
+            description: candidate.identity?.description,
+            locked: candidate.identity?.description_locked === true,
+        };
+    }
+
+    /**
+     * La description éditée dans la modale de proposition devient la description
+     * de la fiche. Source `manual` : une génération automatique ultérieure ne
+     * doit pas écraser un texte validé par le RH.
+     */
+    async saveDescriptionFromProposal(id: string, description: string): Promise<void> {
+        await this.update(id, {
+            identity: { description, description_source: 'manual' },
+        } as Partial<Candidate>);
     }
 
     // Repasse automatiquement un candidat en recherche une fois une échéance passée :
@@ -184,10 +226,18 @@ export class CandidateService {
     async create(data: Partial<Candidate>): Promise<Candidate> {
         // Rétro-compat : un client existant peut encore envoyer l'ancien code « SA ».
         if (data.tp_types) data.tp_types = normalizeTpCodes(data.tp_types) as Candidate['tp_types'];
-        if (data.identity && !data.identity.description) {
-            data.identity.description = buildCandidateSummary(data as Candidate);
+        if (data.identity) {
+            if (!data.identity.description) {
+                data.identity.description = buildCandidateSummary(data as Candidate);
+                data.identity.description_source = 'auto';
+            } else if (!data.identity.description_source) {
+                // Description fournie à la création (saisie RH, import…) : on la protège
+                // des régénérations automatiques.
+                data.identity.description_source = 'manual';
+            }
         }
         encryptIdentitySsn(data.identity);
+        encryptCandidateHealth(data);
         const created = await this.repository.create(data);
         if (created.status === CandidateStatus.CONTRACT) {
             await this.notifyCommercialOnContract(created);
@@ -228,6 +278,14 @@ export class CandidateService {
                 data.immersion_agreement = false;
             }
         }
+        // Le contact d'urgence est chiffré en bloc : une mise à jour partielle doit fusionner avec
+        // l'existant (avant, `flattenObject` ne touchait que les sous-champs envoyés).
+        if (existing?.emergency_contact && data.emergency_contact && typeof data.emergency_contact === 'object') {
+            data.emergency_contact = {
+                ...decryptHealthIfNeeded<Candidate['emergency_contact']>(existing.emergency_contact),
+                ...data.emergency_contact,
+            };
+        }
         if (existing) {
             const merged: Candidate = {
                 ...existing,
@@ -243,14 +301,66 @@ export class CandidateService {
                     ...existing.professional_projects,
                     ...data.professional_projects,
                 } as any;
-            if (!data.identity?.description) {
+            const incomingDescription = data.identity?.description;
+            const existingDescription = existing.identity?.description;
+            const existingSource = existing.identity?.description_source;
+            const wasLocked = existing.identity?.description_locked === true;
+            const incomingLock = data.identity?.description_locked;
+            const isUnlocking = wasLocked && incomingLock === false;
+            if (wasLocked && !isUnlocking) {
+                // Verrou actif : la description est immuable, quoi qu'envoie le
+                // client (édition de la fiche, résumé IA, proposition matching…).
+                // La régénération automatique est elle aussi neutralisée.
+                data.identity = {
+                    ...(data.identity ?? {}),
+                    description: existingDescription,
+                    description_source: existingSource ?? 'auto',
+                    description_locked: true,
+                } as Candidate['identity'];
+            } else if (incomingDescription && incomingDescription.trim()) {
+                // Description explicitement fournie (saisie RH, ou bouton « Régénérer »
+                // qui précise `description_source: 'auto'`). Sans source explicite, un
+                // texte différent de l'existant est une modification manuelle : il ne
+                // sera plus écrasé par la génération automatique.
+                if (!data.identity?.description_source) {
+                    data.identity = {
+                        ...data.identity,
+                        description_source:
+                            incomingDescription.trim() === (existingDescription ?? '').trim()
+                                ? (existingSource ?? 'auto')
+                                : 'manual',
+                    } as Candidate['identity'];
+                }
+            } else if (
+                (incomingLock === true && !incomingDescription?.trim()) ||
+                (isUnlocking && incomingDescription === undefined)
+            ) {
+                // Verrouillage (ou déverrouillage sans nouveau texte) : on fige le
+                // résumé existant au lieu de le régénérer dans la même mise à jour.
+                data.identity = {
+                    ...(data.identity ?? {}),
+                    description: existingDescription,
+                    description_source: existingSource ?? 'auto',
+                } as Candidate['identity'];
+            } else if (existingSource === 'manual' && incomingDescription !== '') {
+                // Résumé personnalisé par un RH : une mise à jour qui ne touche pas à la
+                // description (ajout de CV, changement de statut, avatar, dossier Drive…)
+                // ne doit pas le remplacer. Une chaîne vide explicite, elle, demande un
+                // retour au résumé généré.
+                data.identity = {
+                    ...(data.identity ?? {}),
+                    description: existingDescription,
+                } as Candidate['identity'];
+            } else {
                 data.identity = {
                     ...(data.identity ?? {}),
                     description: buildCandidateSummary(merged),
+                    description_source: 'auto',
                 } as Candidate['identity'];
             }
         }
         encryptIdentitySsn(data.identity);
+        encryptCandidateHealth(data);
         const updated = await this.repository.update(id, data);
         if (updated) {
             // Passage en contrat : l'offre liée bascule elle aussi en contrat.
@@ -260,6 +370,23 @@ export class CandidateService {
             }
         }
         return updated;
+    }
+
+    /**
+     * Retire les consentements demandés (GDPR_INF_08.2). Renvoie l'état avant/après,
+     * ou null si la fiche n'existe pas. Seuls les types encore accordés sont modifiés :
+     * un retrait déjà effectif ne change rien (pas de nouvel événement d'historique).
+     */
+    async withdrawConsents(
+        id: string,
+        types: ConsentType[],
+    ): Promise<{ previous: Candidate; updated: Candidate } | null> {
+        const previous = await this.repository.findById(id);
+        if (!previous) return null;
+        const granted = types.filter((type) => previous.consentments?.[type] === true);
+        if (granted.length === 0) return { previous, updated: previous };
+        const updated = await this.repository.withdrawConsents(id, granted);
+        return updated ? { previous, updated } : null;
     }
 
     /** Enregistre une relance envoyée (compteur + historique + `last_relance_at`). */
@@ -354,8 +481,84 @@ export class CandidateService {
         }
     }
 
-    async delete(id: string): Promise<boolean> {
-        return this.repository.delete(id);
+    /**
+     * Droit à l'effacement (GDPR_INF_06.4). Les copies tierces (Drive) sont supprimées
+     * en premier : en cas d'échec réel on s'arrête, le candidat reste et l'appel est
+     * rejouable. Le document candidat est supprimé en dernier pour la même raison.
+     * Filiz n'expose pas d'API de suppression : les folder_id sont journalisés pour
+     * suppression manuelle. DocuSeal ne contient aucune donnée candidat.
+     * `candidate_consent_history` est conservée volontairement (preuve, art. 7.1).
+     */
+    async delete(id: string, drive: DriveEraser | null = null): Promise<boolean> {
+        const candidate = await this.repository.findById(id);
+        if (!candidate) return false;
+
+        try {
+            const driveFiles = await this.eraseDriveCopies(candidate, drive);
+
+            const avatar = await this.repository.deleteAvatar(id);
+            const history = await new CandidateHistoryRepository().deleteByCandidate(id);
+            const offerMatchings = await this.offerRepository.removeCandidateFromAllMatchings(id);
+            const notifications = await new NotificationRepository().deleteByCandidateLink(id);
+            const attempts = await new QuestionnaireRepository().deleteAttemptsByCandidate(id);
+            const externalAccess = await new ExternalAccessRepository().deleteByCandidate(id);
+
+            const filizFolderIds = await new AlternantRepository().unlinkCandidate(id);
+            if (candidate.filiz_folder_id) filizFolderIds.push(candidate.filiz_folder_id);
+            if (filizFolderIds.length > 0) {
+                logger.warn(
+                    { candidateId: id, filizFolderIds: [...new Set(filizFolderIds)] },
+                    '[Erasure] suppression manuelle Filiz requise (pas d\'API de suppression)',
+                );
+            }
+
+            const deleted = await this.repository.delete(id);
+            logger.info(
+                {
+                    candidateId: id,
+                    driveFiles,
+                    avatar,
+                    history,
+                    offerMatchings,
+                    notifications,
+                    attempts,
+                    externalAccess,
+                    filizManual: filizFolderIds.length,
+                },
+                '[Erasure] candidat effacé',
+            );
+            return deleted;
+        } catch (error) {
+            logger.error({ err: error, candidateId: id }, '[Erasure] échec de l\'effacement du candidat');
+            throw error;
+        }
+    }
+
+    /** Supprime dossier Drive + fichiers hors dossier. 404 = déjà supprimé. Retourne le nombre supprimé. */
+    private async eraseDriveCopies(candidate: Candidate, drive: DriveEraser | null): Promise<number> {
+        // Set conserve l'ordre d'insertion : le dossier (qui emporte son contenu) part en premier.
+        const ids = new Set<string>();
+        if (candidate.drive_folder_id) ids.add(candidate.drive_folder_id);
+        if (candidate.identity?.drive_avatar_file_id) ids.add(candidate.identity.drive_avatar_file_id);
+        for (const link of [candidate.cv_link, candidate.pdf_link, candidate.photo_link]) {
+            const fileId = link ? extractDriveFileId(link) : null;
+            if (fileId) ids.add(fileId);
+        }
+        if (ids.size === 0) return 0;
+        if (!drive) {
+            throw new Error('Google Drive non connecté : impossible de supprimer les copies Drive du candidat');
+        }
+
+        let deleted = 0;
+        for (const fileId of ids) {
+            try {
+                await drive.deleteFile(fileId);
+                deleted++;
+            } catch (error) {
+                if (!isDriveNotFound(error)) throw error;
+            }
+        }
+        return deleted;
     }
 
     async matchOffers(id: string): Promise<Offer[]> {
@@ -370,7 +573,12 @@ export class CandidateService {
         ]);
 
         const inactiveSet = new Set<string>(inactiveIds.map(String));
-        const activeAssigned = assignedOffers.filter((offer) => !inactiveSet.has(String(offer.needs_analysis_id)));
+        // Une offre désactivée dans l'annuaire entreprises (ou rattachée à une AB
+        // inactive) n'est plus proposée au candidat, y compris si elle lui avait
+        // déjà été assignée.
+        const activeAssigned = assignedOffers.filter(
+            (offer) => offer.is_active !== false && !inactiveSet.has(String(offer.needs_analysis_id)),
+        );
 
         const matched = allOffers.filter((offer) => this.offerMatchesCandidate(offer, candidate));
         const matchedIds = new Set(matched.map((o) => String(o._id)));
@@ -396,6 +604,12 @@ export class CandidateService {
         if (offer.criteria?.age_min != null && offer.criteria?.age_max != null && candidateAge != null) {
             if (candidateAge < offer.criteria.age_min || candidateAge > offer.criteria.age_max) return false;
         }
+
+        // Le candidat ne voit proposées que les offres d'un secteur qu'il a
+        // effectivement coché. Un secteur d'offre purement libre (hors
+        // référentiel) est ignoré faute de pouvoir être comparé.
+        const offerSectorFilter = activitySectorFilter(offer.company_infos?.activities);
+        if (!candidateWantsOfferSector(candidate.desired_sectors, offerSectorFilter.keys)) return false;
 
         const offerZoneSet = offerZones(offer);
         const offerCommunes = offer.localisation ?? [];

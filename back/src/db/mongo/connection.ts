@@ -1,4 +1,5 @@
 import mongoose, { type Connection, type Model } from 'mongoose';
+import { randomUUID } from 'crypto';
 import { env } from '../../config/env';
 import { logger } from '../../external/logger';
 import { MailTemplateModel } from './schemas/mailTemplate.schema';
@@ -13,6 +14,11 @@ const MONGO_ANNEMASSE_URI =
     env.NODE_ENV === 'production'
         ? env.MONGO_ANNEMASSE_URI!
         : `mongodb://${env.MONGO_ANNEMASSE_USERNAME ?? env.MONGO_ROOT_USERNAME}:${env.MONGO_ANNEMASSE_PASSWORD ?? env.MONGO_ROOT_PASSWORD}@${env.MONGO_HOST}:${env.MONGO_PORT}/${env.MONGO_ANNEMASSE_DATABASE}?authSource=admin`;
+
+/** URI MongoDB d'un tenant, pour les outils en ligne de commande (`src/cli/`). */
+export function mongoUriForRegion(region: 'reunion' | 'annemasse'): string {
+    return region === 'annemasse' ? MONGO_ANNEMASSE_URI : MONGO_URI;
+}
 
 const MONGO_CONNECTION_OPTIONS = {
     maxPoolSize: 10,
@@ -86,9 +92,11 @@ async function patchCandidatesValidator(conn: Connection): Promise<void> {
                             driving_license_b: { bsonType: 'bool' },
                             has_vehicle: { bsonType: 'bool' },
                             transport_means: { bsonType: 'string' },
-                            psh_referral_request: { bsonType: 'bool' },
+                            // Chiffré (GDPR_INF_02.3) : chaîne `h1:…` ; bool toléré pour les fiches pas encore migrées.
+                            psh_referral_request: { bsonType: ['bool', 'string'] },
                             had_apprenticeship_contract: { bsonType: 'bool' },
                             description: { bsonType: 'string' },
+                            description_locked: { bsonType: 'bool' },
                         },
                     },
                     education: {
@@ -212,7 +220,7 @@ async function patchCandidatesValidator(conn: Connection): Promise<void> {
                                     time_management_support: { bsonType: 'bool' },
                                     professional_posture_work: { bsonType: 'bool' },
                                     enhanced_company_immersion: { bsonType: 'bool' },
-                                    psh_specific_support: { bsonType: 'bool' },
+                                    psh_specific_support: { bsonType: ['bool', 'string'] },
                                     individual_follow_up: { bsonType: 'bool' },
                                     language_training: { bsonType: 'bool' },
                                     stress_management_follow_up: { bsonType: 'bool' },
@@ -248,7 +256,45 @@ async function shareRhMailTemplates<T>(model: Model<T>): Promise<void> {
     }
 }
 
-async function patchAndSeed(region: 'reunion' | 'annemasse', conn: Connection, mailTemplateModel: Model<unknown>): Promise<void> {
+/**
+ * Convertit l'ancien format mono-PJ (`attachment`: objet|null) vers le nouveau
+ * tableau `attachments` (0..n). Idempotent : un document déjà migré n'a plus le
+ * champ `attachment`.
+ */
+async function migrateMailTemplateAttachments(model: Model<unknown>): Promise<void> {
+    const legacy = await model.collection.find({ attachment: { $exists: true } }).toArray();
+    if (legacy.length === 0) return;
+
+    let converted = 0;
+    for (const raw of legacy) {
+        const doc = raw as {
+            _id: unknown;
+            attachment?: { filename?: string; contentType?: string; driveFileId?: string } | null;
+        };
+        const update: Record<string, unknown> = { $unset: { attachment: '' } };
+        if (doc.attachment?.driveFileId) {
+            update.$set = {
+                attachments: [
+                    {
+                        id: randomUUID(),
+                        filename: doc.attachment.filename ?? 'piece-jointe',
+                        contentType: doc.attachment.contentType ?? 'application/octet-stream',
+                        driveFileId: doc.attachment.driveFileId,
+                    },
+                ],
+            };
+        }
+        await model.collection.updateOne({ _id: doc._id as mongoose.Types.ObjectId }, update);
+        converted++;
+    }
+    logger.info({ count: converted }, 'MongoDB: pièces jointes de modèles migrées vers un tableau');
+}
+
+async function patchAndSeed(
+    region: 'reunion' | 'annemasse',
+    conn: Connection,
+    mailTemplateModel: Model<unknown>,
+): Promise<void> {
     try {
         await patchCandidatesValidator(conn);
     } catch (err) {
@@ -258,6 +304,11 @@ async function patchAndSeed(region: 'reunion' | 'annemasse', conn: Connection, m
         await shareRhMailTemplates(mailTemplateModel);
     } catch (err) {
         logger.warn({ err }, `MongoDB (${region}): partage modèles RH échoué`);
+    }
+    try {
+        await migrateMailTemplateAttachments(mailTemplateModel);
+    } catch (err) {
+        logger.warn({ err }, `MongoDB (${region}): migration pièces jointes modèles échouée`);
     }
 }
 

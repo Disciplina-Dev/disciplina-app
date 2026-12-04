@@ -1,170 +1,141 @@
-import { SessionRepository } from '../repositories/mongo/SessionRepository';
+import { FilizReferenceRepository } from '../repositories/mongo/FilizReferenceRepository';
+import { FilizClassRef, FilizDegreeRef } from '../types/filizReference.types';
 import { AlternantRepository } from '../repositories/mongo/AlternantRepository';
-import { AlternantDocumentTemplateRepository } from '../repositories/mongo/AlternantDocumentTemplateRepository';
-import { JOURS_COURS, Session } from '../types/session.types';
-import { AlternantSequenceType } from '../types/alternant.types';
-import { logger } from '../external/logger';
+import { FilizService } from '../external/filiz/filiz.service';
+import { FilizSyncService, toClassRef } from './FilizSyncService';
+import { env } from '../config/env';
+import { CreateSessionInput, Session } from '../types/session.types';
 
-export interface CreateSessionInput {
-    nom: string;
-    filiere?: string | null;
-    jourCours?: string | null;
-    /** Modèle de document (type périodique) pour les SA périodiques de cette session (#888). */
-    documentTemplateId?: string | null;
-    dateDebut: string;
-    dateFin: string;
+// Une classe Filiz tient lieu de session : le diplôme devient la filière, les dates viennent de Filiz.
+function classToSession(c: FilizClassRef, degrees: Map<string, FilizDegreeRef>): Session {
+    return {
+        _id: c._id,
+        nom: c.name,
+        filiere: degrees.get(c.degree_id)?.title ?? null,
+        jour_cours: null,
+        date_debut: c.start_date ?? c.synced_at,
+        date_fin: c.end_date ?? c.synced_at,
+        head_teacher: c.head_teacher ?? null,
+        referent_teacher: c.referent_teacher ?? null,
+        realization_address: c.realization_address ?? null,
+        created_at: c.synced_at,
+        updated_at: c.synced_at,
+    };
 }
 
-export interface UpdateSessionInput {
-    nom?: string;
-    filiere?: string | null;
-    jourCours?: string | null;
-    documentTemplateId?: string | null;
-    dateDebut?: string;
-    dateFin?: string;
+// Filiz attend des dates MM/DD/YYYY ; le front envoie des dates ISO (YYYY-MM-DD).
+function toFilizDate(iso: string): string {
+    const [y, m, d] = iso.slice(0, 10).split('-');
+    return `${m}/${d}/${y}`;
 }
 
-function requireNonBlank(value: string | undefined, field: string): string {
-    const trimmed = value?.trim() ?? '';
-    if (!trimmed) throw new Error(`${field} est obligatoire`);
-    return trimmed;
-}
-
-function requireValidDate(iso: string | undefined, field: string): Date {
-    if (!iso) throw new Error(`${field} est obligatoire`);
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) throw new Error(`${field} invalide`);
-    return d;
-}
-
-function normalizeJourCours(value: string | null | undefined): string | null {
-    const trimmed = value?.trim() ?? '';
-    if (!trimmed) return null;
-    if (!(JOURS_COURS as readonly string[]).includes(trimmed)) {
-        throw new Error(`Jour de cours invalide (attendu : ${JOURS_COURS.join(', ')})`);
-    }
-    return trimmed;
+function isIsoDate(value: string): boolean {
+    return /^\d{4}-\d{2}-\d{2}/.test(value) && !Number.isNaN(Date.parse(value));
 }
 
 export class SessionService {
-    private sessions = new SessionRepository();
     private alternants = new AlternantRepository();
-    private documentTemplates = new AlternantDocumentTemplateRepository();
+    private filizReference = new FilizReferenceRepository();
+    private filizService = new FilizService();
+    private filizSync = new FilizSyncService();
+
+    private async degreesById(): Promise<Map<string, FilizDegreeRef>> {
+        return new Map((await this.filizReference.findDegrees()).map((d) => [d._id, d]));
+    }
 
     async findAll(search?: string): Promise<Session[]> {
-        return this.sessions.findAll(search);
+        const [classes, degrees] = await Promise.all([this.filizReference.findClasses(search), this.degreesById()]);
+        return classes.map((c) => classToSession(c, degrees));
     }
 
     async findById(id: string): Promise<Session | null> {
-        return this.sessions.findById(id);
+        const found = await this.filizReference.findClassById(id);
+        return found ? classToSession(found, await this.degreesById()) : null;
     }
 
-    /** Vérifie que le modèle choisi existe et est bien un modèle périodique (#888). */
-    private async validateDocumentTemplateId(id: string | null | undefined): Promise<string | null> {
-        if (!id) return null;
-        const template = await this.documentTemplates.findById(id);
-        if (!template || template.type !== AlternantSequenceType.PERIODIQUE) {
-            throw new Error('Modèle de document invalide');
-        }
-        return id;
-    }
-
-    async create(input: CreateSessionInput): Promise<Session> {
-        const nom = requireNonBlank(input.nom, 'Le nom de la session');
-        const dateDebut = requireValidDate(input.dateDebut, 'La date de début');
-        const dateFin = requireValidDate(input.dateFin, 'La date de fin');
-        if (dateFin.getTime() < dateDebut.getTime()) {
-            throw new Error('La date de fin doit être postérieure à la date de début');
-        }
-        const duplicate = await this.sessions.findByNom(nom);
-        if (duplicate) throw new Error('Une session existe déjà avec ce nom');
-        const documentTemplateId = await this.validateDocumentTemplateId(input.documentTemplateId);
-
-        const created = await this.sessions.create({
-            nom,
-            filiere: input.filiere?.trim() || null,
-            jour_cours: normalizeJourCours(input.jourCours),
-            document_template_id: documentTemplateId,
-            date_debut: dateDebut,
-            date_fin: dateFin,
-        });
-        logger.info({ sessionId: created._id }, 'Session créée');
-        return created;
-    }
-
-    async update(id: string, input: UpdateSessionInput): Promise<Session | null> {
-        const existing = await this.sessions.findById(id);
-        if (!existing) return null;
-        const patch: Record<string, unknown> = {};
-        if (input.nom !== undefined) {
-            const nom = requireNonBlank(input.nom, 'Le nom de la session');
-            const duplicate = await this.sessions.findByNom(nom);
-            if (duplicate && duplicate._id !== id) throw new Error('Une session existe déjà avec ce nom');
-            patch.nom = nom;
-        }
-        if (input.filiere !== undefined) patch.filiere = input.filiere?.trim() || null;
-        if (input.jourCours !== undefined) patch.jour_cours = normalizeJourCours(input.jourCours);
-        if (input.documentTemplateId !== undefined) {
-            patch.document_template_id = await this.validateDocumentTemplateId(input.documentTemplateId);
-        }
-
-        const nextDebut = input.dateDebut !== undefined ? requireValidDate(input.dateDebut, 'La date de début') : null;
-        const nextFin = input.dateFin !== undefined ? requireValidDate(input.dateFin, 'La date de fin') : null;
-        const debut = nextDebut ?? new Date(existing.date_debut);
-        const fin = nextFin ?? new Date(existing.date_fin);
-        if (fin.getTime() < debut.getTime()) {
-            throw new Error('La date de fin doit être postérieure à la date de début');
-        }
-        if (nextDebut) patch.date_debut = nextDebut;
-        if (nextFin) patch.date_fin = nextFin;
-
-        const updated = await this.sessions.update(id, patch);
-        // Le nom est dénormalisé sur les alternants : on le resynchronise (archivés inclus).
-        if (updated && patch.nom !== undefined) {
-            const members = await this.alternants.findBySessionId(id, true);
-            for (const member of members) {
-                await this.alternants.update(member._id, { session: updated.nom });
-            }
-        }
-        logger.info({ sessionId: id }, 'Session modifiée');
-        return updated;
-    }
-
-    async delete(id: string): Promise<boolean> {
-        const existing = await this.sessions.findById(id);
-        if (!existing) return false;
-        // Les alternants gardent leur libellé `session` mais sont désassignés (archivés inclus).
-        const members = await this.alternants.findBySessionId(id, true);
-        for (const member of members) {
-            await this.alternants.update(member._id, { session_id: null });
-        }
-        logger.info({ sessionId: id }, 'Session supprimée');
-        return this.sessions.delete(id);
-    }
-
-    /** Assigne un alternant à une session (met à jour session_id + libellé). */
-    async assignAlternant(sessionId: string, alternantId: string): Promise<Session | null> {
-        const session = await this.sessions.findById(sessionId);
-        if (!session) throw new Error('Session introuvable');
-        const alternant = await this.alternants.findById(alternantId);
-        if (!alternant) throw new Error('Alternant introuvable');
-        await this.alternants.update(alternantId, { session_id: sessionId, session: session.nom });
-        return this.sessions.findById(sessionId);
-    }
-
-    /** Retire un alternant d'une session (session_id effacé, libellé conservé). */
-    async unassignAlternant(sessionId: string, alternantId: string): Promise<Session | null> {
-        const session = await this.sessions.findById(sessionId);
-        if (!session) throw new Error('Session introuvable');
-        const alternant = await this.alternants.findById(alternantId);
-        if (!alternant) throw new Error('Alternant introuvable');
-        if ((alternant.session_id ?? null) !== sessionId) return session;
-        await this.alternants.update(alternantId, { session_id: null });
-        return this.sessions.findById(sessionId);
+    async findAlternants(id: string) {
+        return this.alternants.findByFilizClassId(id);
     }
 
     async countAlternants(sessionId: string): Promise<number> {
-        const members = await this.alternants.findBySessionId(sessionId);
-        return members.length;
+        return (await this.alternants.findByFilizClassId(sessionId)).length;
+    }
+
+    /**
+     * Renomme la promotion côté Filiz (GET → remplace className → PATCH, le body complet étant obligatoire),
+     * puis répercute le nom dans le miroir local pour que l'onglet le reflète sans attendre la sync.
+     */
+    async rename(id: string, nom: string): Promise<Session | null> {
+        if (!env.FILIZ_CLASS_UPDATE_ENABLED) throw new Error('Modification des promotions Filiz désactivée');
+        const className = nom.trim();
+        if (!className) throw new Error('Le nom de la session est obligatoire');
+        const local = await this.filizReference.findClassById(id);
+        if (!local) return null;
+
+        const current = await this.filizService.getClass(id);
+        if (!current) throw new Error('Promotion introuvable côté Filiz');
+        const body: Record<string, unknown> = { ...current, classId: id, className };
+        delete body.degreeId;
+        const updated = await this.filizService.updateClass(body);
+        if (!updated) throw new Error('Filiz a refusé la modification de la promotion');
+
+        await this.filizReference.upsertClasses([toClassRef({ ...current, degreeId: local.degree_id, className })]);
+        return this.findById(id);
+    }
+
+    async findDegrees(): Promise<{ id: string; title: string }[]> {
+        return (await this.filizReference.findDegrees()).map((d) => ({ id: d._id, title: d.title }));
+    }
+
+    /**
+     * Crée la promotion côté Filiz (POST /api/class), puis la relit pour alimenter le miroir local.
+     * Les champs non envoyés (contrat, montants, enseignant, adresse) sont hérités de la formation par Filiz.
+     */
+    async create(input: CreateSessionInput): Promise<Session> {
+        if (!env.FILIZ_CLASS_UPDATE_ENABLED) throw new Error('Modification des promotions Filiz désactivée');
+        const className = input.nom.trim();
+        if (!className) throw new Error('Le nom de la session est obligatoire');
+        if (!isIsoDate(input.dateDebut)) throw new Error('La date de début est obligatoire');
+        if (!isIsoDate(input.dateFin)) throw new Error('La date de fin est obligatoire');
+        if (input.dateFin < input.dateDebut) throw new Error('La date de fin doit être postérieure à la date de début');
+        if (!(await this.degreesById()).has(input.degreeId)) throw new Error('Formation introuvable');
+
+        const generalEducationDuration = input.generalEducationDuration?.trim();
+        const body: Record<string, unknown> = {
+            degreeId: input.degreeId,
+            className,
+            startDate: toFilizDate(input.dateDebut),
+            endDate: toFilizDate(input.dateFin),
+            classStudyConfig: {
+                subjectValidation: input.subjectValidation,
+                ...(generalEducationDuration && { professionalizationContractConfig: { generalEducationDuration } }),
+            },
+        };
+        if (input.headTeacher) body.headTeacher = input.headTeacher;
+        if (input.referentTeacher) body.referentTeacher = input.referentTeacher;
+        const address = Object.fromEntries(
+            Object.entries(input.realizationAddress ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()),
+        );
+        if (Object.keys(address).length > 0) body.realizationAddress = address;
+
+        const classId = await this.filizService.createClass(body);
+        if (!classId) throw new Error('Filiz a refusé la création de la promotion');
+
+        const created = await this.filizService.getClass(classId);
+        if (!created) throw new Error('Promotion créée mais introuvable côté Filiz');
+        await this.filizReference.upsertClasses([toClassRef({ ...created, classId, degreeId: input.degreeId })]);
+        const session = await this.findById(classId);
+        if (!session) throw new Error('Promotion créée mais introuvable en base');
+        return session;
+    }
+
+    /** Rafraîchit formations + promotions depuis Filiz (sans les dossiers alternants). */
+    async syncReference(): Promise<{ degrees: number; classes: number }> {
+        const result = await this.filizSync.syncReference();
+        // syncReference avale ses erreurs et renvoie 0/0 : on ne le présente pas comme un succès.
+        if (result.degrees === 0) {
+            throw new Error('Synchronisation Filiz impossible (Filiz injoignable ou aucune formation)');
+        }
+        return result;
     }
 }

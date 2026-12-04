@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
-import { IconAlert, IconClose, IconPlus, IconTrash, IconUser } from '@/components/ui/icons'
+import { IconAlert, IconClose, IconLock, IconPlus, IconTrash, IconUser } from '@/components/ui/icons'
 import { TitleProfessionalType, TrainingSite, SkillLevel, SchoolLevel, Localisation, CandidateStatus } from '@/types/candidate';
 import type { Candidate, PedagogicalRecommendations } from '@/types/candidate';
 import Button from '@/components/ui/Button';
 import InputField from '@/components/ui/InputField';
 import { AddressAutocomplete } from '@/components/ui/AddressAutocomplete';
 import MultiSelectField from '@/components/ui/MultiSelectField';
+import { DEPARTEMENTS } from '@/lib/departements';
 import { candidateGraphqlClient, graphqlClient } from '@/graphql/client';
 import { CREATE_CANDIDATE, UPDATE_CANDIDATE_FULL, CHECK_CANDIDATE_EMAIL, CREATE_CANDIDATE_DRIVE_FOLDER, GET_RH_USERS, ADD_CANDIDATE_HISTORY_ENTRY } from '@/graphql/queries';
 import { apiFetch, apiJson } from '@/api/httpClient';
@@ -24,7 +25,9 @@ import {
 } from '@/constants/testFailureOrientation';
 import { SECTOR_LABELS } from '@/data/sectors';
 import { CANDIDATE_STATUS_LABELS, CANDIDATE_STATUS_ORDER } from '@/constants/candidateStatus';
+import { AI_PROCESSING_CONSENT_LABEL, CONSENT_VERSION } from '@/constants/consent';
 import SignaturePad from '@/components/ui/SignaturePad';
+import CandidateConsentHistory from '@/components/rh/CandidateConsentHistory';
 
 // Préconisations pédagogiques : clé GraphQL (camel), clé Mongo (snake), libellé.
 const PEDA_OPTIONS: { camel: string; snake: keyof PedagogicalRecommendations; label: string }[] = [
@@ -93,6 +96,7 @@ function ABSelectField({ id, label, value, onChange, children }: { id: string; l
 type ABForm = {
   // identité
   dateOfBirth: string; placeOfBirth: string; departmentOfBirth: string; age: string;
+  bornInFrance: string; nationality: string; residencePermit: string; country: string;
   sex: string;
   fullName: string; socialSecurityNumber: string; email: string; phone: string;
   address: string; postalCode: string; city: string;
@@ -100,6 +104,7 @@ type ABForm = {
   hadApprenticeshipContract: string;
   apprenticeshipContractDetails: string;
   description: string;
+  descriptionLocked: boolean;
   // contact d'urgence
   ecLastName: string; ecFirstName: string; ecRelationship: string; ecPhone: string; ecEmail: string;
   // TP (multi) + statut
@@ -156,10 +161,6 @@ type ABForm = {
   testFailurePending: boolean;
 };
 
-// Version du corpus légal au moment du consentement — garder cohérent avec
-// [[VERSION_DOC]] dans src/content/legal/_placeholders.md.
-const CONSENT_VERSION = '2026-08-v1';
-
 // Union des compétences des templates de plusieurs TP (dédupliquée par nom).
 function defaultSkillsForTps(tps: TitleProfessionalType[]): { competence: string; level: SkillLevel }[] {
   const seen = new Set<string>()
@@ -194,10 +195,11 @@ function emptyABForm(tpType: TitleProfessionalType = TitleProfessionalType.CC): 
   const tpl = CANDIDATE_TEMPLATES[tpType];
   return {
     dateOfBirth: '', placeOfBirth: '', departmentOfBirth: '', age: '', address: '', postalCode: '', city: '',
+    bornInFrance: '', nationality: '', residencePermit: '', country: '',
     sex: '',
     fullName: '', socialSecurityNumber: '', email: '', phone: '',
     drivingLicenseB: '', hasVehicle: '', transportMeans: '', pshReferralRequest: '',
-    hadApprenticeshipContract: '', apprenticeshipContractDetails: '', description: '',
+    hadApprenticeshipContract: '', apprenticeshipContractDetails: '', description: '', descriptionLocked: false,
     ecLastName: '', ecFirstName: '', ecRelationship: '', ecPhone: '', ecEmail: '',
     tpTypes: [tpType], status: 'SEEKING',
     schoolLevel: '', schoolJustification: '',
@@ -248,9 +250,14 @@ function candidateToForm(c: Candidate): ABForm {
     email: c.identity.email ?? '',
     phone: c.identity.phone ?? '',
     description: c.identity.description ?? '',
+    descriptionLocked: c.identity.description_locked ?? false,
     dateOfBirth: c.identity.date_of_birth ? c.identity.date_of_birth.slice(0, 10) : '',
     placeOfBirth: c.identity.place_of_birth ?? '',
     departmentOfBirth: c.identity.department_of_birth ?? '',
+    bornInFrance: bs(c.identity.born_in_france),
+    nationality: c.identity.nationality != null ? String(c.identity.nationality) : '',
+    residencePermit: bs(c.identity.residence_permit),
+    country: c.identity.country ?? '',
     age: c.identity.age != null ? String(c.identity.age) : '',
     address: c.identity.address ?? '',
     postalCode: c.identity.postal_code ?? '',
@@ -368,10 +375,19 @@ function toServerInput(f: ABForm, original?: Candidate | null) {
     identity: {
       fullName: f.fullName, socialSecurityNumber: f.socialSecurityNumber || undefined, email: f.email, phone: f.phone,
       sex: f.sex || undefined,
-      description: f.description || undefined,
+      // Chaîne vide explicite = l'utilisateur a effacé le champ : le backend
+      // régénère le résumé automatique (une description manuelle est protégée
+      // tant que le champ n'est pas vidé). Le verrou, lui, gèle le texte côté
+      // serveur quelle que soit la valeur envoyée.
+      description: f.description,
+      descriptionLocked: f.descriptionLocked,
       dateOfBirth: f.dateOfBirth || undefined,
       placeOfBirth: f.placeOfBirth || undefined,
       departmentOfBirth: f.departmentOfBirth || undefined,
+      bornInFrance: pb(f.bornInFrance),
+      nationality: f.nationality ? parseInt(f.nationality) : undefined,
+      residencePermit: f.nationality === '3' ? pb(f.residencePermit) : undefined,
+      country: f.country || undefined,
       age: f.age ? parseInt(f.age) : undefined,
       address: f.address || undefined,
       postalCode: f.postalCode || undefined,
@@ -531,6 +547,11 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
     // En création, on repart d'un brouillon sauvegardé s'il est exploitable.
     return isDraftMeaningful(draft) ? { ...emptyABForm(), ...draft } : { ...emptyABForm(), ...prefill };
   });
+  // Consentements enregistrés côté serveur : base de comparaison de toServerInput. Mise à
+  // jour après un retrait (GDPR_INF_08.2), sinon l'enregistrement suivant du formulaire
+  // verrait un « changement » et ré-accorderait le consentement retiré.
+  const [consentBaseline, setConsentBaseline] = useState(candidate?.consentments);
+  const savedCandidate = candidate ? { ...candidate, consentments: consentBaseline } : candidate;
   const [draftRestored, setDraftRestored] = useState(() => {
     const draft = loadDraft(draftKey);
     return candidate ? !!draft : isDraftMeaningful(draft);
@@ -574,6 +595,14 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
     return () => clearTimeout(t);
   }, [form, draftKey, candidate]);
 
+  // « Annuler » en édition abandonne les modifications : sans ça, le brouillon
+  // ressortait à la réouverture et affichait un TP jamais enregistré (#1194).
+  // La croix / le fond conservent le brouillon (fermeture accidentelle).
+  const handleCancel = () => {
+    if (candidate) clearDraft(draftKey);
+    onClose();
+  };
+
   // Repartir de la version de référence : efface le brouillon et réinitialise le
   // formulaire (fiche enregistrée en édition, formulaire vierge en création).
   const resetDraft = () => {
@@ -589,7 +618,10 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
   const hasRecordedGateResults = candidate?.test_average != null && candidate?.written_test_score != null;
   const [gateStep, setGateStep] = useState<'gate' | 'form' | 'failedComment'>(isEdit ? (requireGate && !hasRecordedGateResults ? 'gate' : 'form') : 'gate');
   // TP évalué au gate : détermine la moyenne minimale requise (CC → 10, autres → 12).
-  const [gateTp, setGateTp] = useState<TitleProfessionalType>(() => form.tpTypes[0] ?? TitleProfessionalType.CC);
+  // En édition, le TP enregistré sur la fiche fait foi, pas celui d'un éventuel brouillon.
+  const [gateTp, setGateTp] = useState<TitleProfessionalType>(
+    () => candidate?.tp_types?.[0] ?? form.tpTypes[0] ?? TitleProfessionalType.CC,
+  );
   const gateThreshold = gateThresholdForTp(gateTp);
   const [manualClassMarkerScore, setManualClassMarkerScore] = useState<string>(() => {
     if (candidate?.test_average != null && candidate?.written_test_score != null) return '';
@@ -656,7 +688,7 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
       setGateLoading(true);
       try {
         if (isEdit && candidate) {
-          const input = toServerInput({ ...form, tpTypes: gateTpTypes, testAverage: String(avg.toFixed(2)), status: 'TEST_FAILED', testFailurePending: true } as ABForm, candidate);
+          const input = toServerInput({ ...form, tpTypes: gateTpTypes, testAverage: String(avg.toFixed(2)), status: 'TEST_FAILED', testFailurePending: true } as ABForm, savedCandidate);
           // Force statut / scores même si toServerInput les normalise
           input.status = 'TEST_FAILED';
           input.writtenTestScore = writtenScore10 * 2;
@@ -925,7 +957,7 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
     e.preventDefault();
     setError(null);
     setLoading(true);
-    const input = toServerInput(form, candidate);
+    const input = toServerInput(form, savedCandidate);
     try {
       const result = isEdit
         ? await candidateGraphqlClient.mutation(UPDATE_CANDIDATE_FULL, { id: candidate!._id, input })
@@ -1045,7 +1077,7 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
             <div className="flex justify-between gap-3 pt-2">
               <Button variant="ghost" type="button" onClick={handleGateSkip} title="Ouvrir le formulaire sans vérifier les résultats">Passer la vérification</Button>
               <div className="flex gap-3">
-                <Button variant="secondary" type="button" onClick={onClose}>Annuler</Button>
+                <Button variant="secondary" type="button" onClick={handleCancel}>Annuler</Button>
                 <Button type="button" isLoading={gateLoading} onClick={handleGateValidate} className="bg-purple hover:bg-purple-dark text-white">Valider les résultats</Button>
               </div>
             </div>
@@ -1183,7 +1215,10 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
             }} />
             {/* <InputField id="cn-pob" label="Lieu de naissance" value={form.placeOfBirth} onChange={e => set('placeOfBirth', e.target.value)} /> */}
             <AddressAutocomplete id="cn-pob" label="Lieu de naissance" value={form.placeOfBirth} onChange={v => set('placeOfBirth', v)} apiEndpoint="/api/sourcing/completion" />
-            <AddressAutocomplete id="cn-dob-dept" label="Département de naissance" value={form.departmentOfBirth} onChange={v => set('departmentOfBirth', v)} apiEndpoint="/api/sourcing/departement" />
+            <ABSelectField id="cn-dob-dept" label="Département de naissance" value={form.departmentOfBirth} onChange={v => set('departmentOfBirth', v)}>
+              <option value="">Non renseigné</option>
+              {DEPARTEMENTS.map(d => <option key={d.code} value={d.code}>{d.label}</option>)}
+            </ABSelectField>
             <InputField id="cn-age" label="Âge (auto)" type="number" value={form.age} disabled className="bg-[var(--ds-surface-sunken)] text-[var(--ds-text-subtle)]" />
             <div className="col-span-2">
               <AddressAutocomplete id="cn-address" label="Adresse (numéro et rue)" value={form.address} onChange={v => set('address', v)} apiEndpoint="/api/sourcing/completion" />
@@ -1195,8 +1230,49 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
               if (city) set('city', city);
             }} />
             <InputField id="cn-city" label="Ville" value={form.city} onChange={e => set('city', e.target.value)} />
+            <InputField id="cn-country" label="Pays de résidence" placeholder="France" value={form.country} onChange={e => set('country', e.target.value)} />
+            <ABSelectField id="cn-nationality" label="Nationalité" value={form.nationality} onChange={v => set('nationality', v)}>
+              <option value="">Non renseignée</option>
+              <option value="1">Française</option>
+              <option value="2">Pays européen</option>
+              <option value="3">Autre</option>
+            </ABSelectField>
+            <ABSelectField id="cn-born-fr" label="Né en France" value={form.bornInFrance} onChange={v => set('bornInFrance', v)}>
+              <option value="">Non renseigné</option>
+              <option value="true">Oui</option>
+              <option value="false">Non</option>
+            </ABSelectField>
+            {form.nationality === '3' && (
+              <ABSelectField id="cn-permit" label="Titre de séjour autorisant à travailler" value={form.residencePermit} onChange={v => set('residencePermit', v)}>
+                <option value="">Non renseigné</option>
+                <option value="true">Oui</option>
+                <option value="false">Non</option>
+              </ABSelectField>
+            )}
           </div>
-          <ABTextarea label="Description (contexte du candidat pour le matching)" value={form.description} onChange={v => set('description', v)} rows={4} />
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-medium text-[var(--ds-text-muted)]">Description (contexte du candidat pour le matching)</label>
+              <label className="flex shrink-0 items-center gap-1.5 cursor-pointer text-xs font-medium text-[var(--ds-text-muted)]">
+                <input type="checkbox" className="rounded" checked={form.descriptionLocked}
+                  onChange={e => set('descriptionLocked', e.target.checked)} />
+                <IconLock width={12} height={12} />
+                Verrouiller
+              </label>
+            </div>
+            <textarea
+              rows={4}
+              value={form.description}
+              onChange={e => set('description', e.target.value)}
+              disabled={form.descriptionLocked}
+              className="w-full rounded-[10px] border border-[var(--ds-border)] bg-[var(--ds-surface)] px-4 py-2.5 text-sm text-[var(--ds-text)] outline-none focus:border-[var(--ds-accent)] resize-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
+            {form.descriptionLocked && (
+              <p className="text-[11px] text-[var(--ds-text-subtle)]">
+                Description verrouillée : elle ne sera plus modifiée par la fiche, l'IA, la régénération automatique ni la proposition matching.
+              </p>
+            )}
+          </div>
 
           {/* Situation personnelle */}
           <ABSectionTitle title="Situation personnelle" />
@@ -1458,7 +1534,8 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
             <label className="flex items-start gap-2 cursor-pointer text-sm text-[var(--ds-text-muted)]">
               <input
                 type="checkbox"
-                required
+                // Obligatoire à la création ; en édition il peut avoir été retiré (art. 7.3).
+                required={!isEdit}
                 className="accent-blue-600 h-4 w-4 mt-0.5"
                 checked={form.consentDataProcessing}
                 onChange={() => set('consentDataProcessing', !form.consentDataProcessing)}
@@ -1481,7 +1558,7 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
                 checked={form.consentAiProcessing}
                 onChange={() => set('consentAiProcessing', !form.consentAiProcessing)}
               />
-              Le candidat accepte le traitement de ses données par intelligence artificielle locale pour générer un résumé de profil.
+              {AI_PROCESSING_CONSENT_LABEL}
             </label>
             <label className="flex items-start gap-2 cursor-pointer text-sm text-[var(--ds-text-muted)]">
               <input
@@ -1493,6 +1570,22 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
               Le candidat accepte le stockage de sa photo d'identité.
             </label>
           </div>
+          {candidate && (
+            <CandidateConsentHistory
+              candidateId={candidate._id}
+              consentments={consentBaseline}
+              onWithdrawn={(c) => {
+                setConsentBaseline(c);
+                setForm(prev => ({
+                  ...prev,
+                  consentDataProcessing: c.data_processing,
+                  consentDataSharing: c.data_sharing,
+                  consentAiProcessing: c.ai_processing,
+                  consentPhotoProcessing: c.photo_processing,
+                }));
+              }}
+            />
+          )}
 
           {/* Signature de l'apprenti — toute fin */}
           <ABSectionTitle title="Signature de l'apprenti" />
@@ -1525,7 +1618,7 @@ export default function CandidateFormModal({ candidate, prefill, onClose, onSave
               </Button>
             ) : (
               <>
-                <Button variant="secondary" type="button" onClick={onClose}>Annuler</Button>
+                <Button variant="secondary" type="button" onClick={handleCancel}>Annuler</Button>
                 <Button form="ab-form" type="submit" isLoading={loading} disabled={!!emailDup} className="bg-purple hover:bg-purple-dark text-white" leftIcon={<IconPlus width={16} height={16} />}>
                   {isEdit ? (requireGate ? 'Compléter la fiche' : 'Enregistrer les modifications') : 'Créer le candidat'}
                 </Button>

@@ -42,19 +42,25 @@ import {
   GET_CONTACT_LOG_STATS,
   CREATE_CONTACT_LOG,
   GET_CANDIDATE_HISTORY,
+  GET_CANDIDATE_CONSENT_HISTORY,
+  WITHDRAW_CANDIDATE_CONSENT,
   ADD_CANDIDATE_HISTORY_ENTRY,
   DELETE_CANDIDATE_HISTORY_ENTRY,
   GET_OFFER_HISTORY,
   ADD_OFFER_HISTORY_ENTRY,
   DELETE_OFFER_HISTORY_ENTRY,
+  UPDATE_OFFER_ACTIVE,
   DELETE_CANDIDATE,
 } from '@/graphql/queries'
-import type { Candidate, CandidateHistoryEntry } from '@/types/candidate'
+import type { Candidate, CandidateConsentEvent, CandidateConsentments, CandidateHistoryEntry, ConsentTypeKey } from '@/types/candidate'
+import type { Entreprise, CompanyWithSalePerson } from '@/types/entreprise'
+import { toEntreprise } from '@/types/companyMapper'
 import { apiJson } from '@/api/httpClient'
 import type { PageInfo } from '@/types/pagination'
 import type { NeedsAnalysis } from '@/types/needsAnalysis'
 import type { OfferFilterInput } from '@/features/matching/services/jobFilters'
 import { CandidateStatus, TitleProfessionalType, SchoolLevel, TrainingSite } from '@/types/candidate'
+import { toImmersionScheduleInput } from '@/utils/schedule'
 
 export interface CandidateServerFilters {
   trainingSite?: TrainingSite
@@ -79,47 +85,24 @@ export interface CandidateServerFilters {
   /** Filtrer par le RH qui a mené l'entretien (nom complet). */
   interviewedBy?: string
 }
-import { candidateGraphqlClient, offerGraphqlClient, NEEDS_ANALYSIS_URL } from './client'
+import { candidateGraphqlClient, offerGraphqlClient, needsAnalysisGraphqlClient, NEEDS_ANALYSIS_URL } from './client'
 
+/**
+ * Liste légère non paginée (première page) pour les sélecteurs simples, ex.
+ * « nouvelle analyse du besoin ». N'écrit plus dans le store du portefeuille :
+ * celui-ci est alimenté par `useInitializePortfolio` (paginé, filtré) et un jeu
+ * de résultats partiel ne doit jamais l'écraser.
+ */
 export function useCompanies() {
-  const setCompanies = usePortefeuilleStore((s) => s.setCompanies)
-  const setLoading = usePortefeuilleStore((s) => s.setLoading)
-  const setError = usePortefeuilleStore((s) => s.setError)
-
   const [result] = useQuery({ query: GET_COMPANIES })
-  useEffect(() => {
-    setLoading(result.fetching)
-    if (result.error) {
-      setError(result.error.message)
-    } else if (result.data?.companies) {
-      const entreprises = result.data.companies.edges.map(({ node: c }: any) => ({
-        id: String(c.company.id),
-        nom_commercial: c.company.name,
-        proprietaire_contact: c.salePerson?.email || null,
-        commercial: c.salePerson ? `${c.salePerson.firstName ?? ''} ${c.salePerson.lastName ?? ''}`.trim() || null : null,
-        proprietaire_id: c.salePerson?.id || null,
-        representant_legal: c.company.legalReferent || null,
-        telephone: c.company.phone,
-        email: c.company.email,
-        adresse: c.company.address,
-        secteur: c.company.sector,
-        metier: c.company.mainActivity,
-        siret: c.company.siret,
-        idcc: c.company.idcc,
-        note: c.company.notes,
-        conclusion: c.company.conclusion,
-        status: (c.company.status as any) || 'À Réfléchir',
-        date_insertion: new Date().toISOString().split('T')[0],
-        date_relance: c.company.relanceDate ?? null,
-        type_relance: c.company.relanceType ?? null,
-        relance_template_id: c.company.relanceTemplateId ?? null,
-      }))
-      setCompanies(entreprises)
-      setError(null)
-    }
-  }, [result])
-
-  return result
+  const edges: { node: CompanyWithSalePerson }[] = result.data?.companies?.edges ?? []
+  const entreprises: Entreprise[] = edges.map(({ node }) => ({
+    ...toEntreprise(node.company, node.salePerson),
+    // Le propriétaire vient du commercial rattaché, comme dans le portefeuille.
+    proprietaire_contact: node.salePerson?.email || null,
+    proprietaire_id: node.salePerson?.id ?? null,
+  }))
+  return { ...result, entreprises }
 }
 
 export function useSalePersons() {
@@ -396,7 +379,9 @@ function fromGql(c: any): Candidate {
     immersion_company_id: c.immersionCompanyId ?? undefined,
     immersion_company_name: c.immersionCompanyName ?? undefined,
     immersion_convention_number: c.immersionConventionNumber ?? undefined,
-    immersion_schedule: c.immersionSchedule ?? undefined,
+    immersion_schedule: c.immersionSchedule
+      ? toImmersionScheduleInput(c.immersionSchedule)
+      : undefined,
     contract_offer_id: c.contractOfferId ?? undefined,
     contract_company_id: c.contractCompanyId ?? undefined,
     contract_company_name: c.contractCompanyName ?? undefined,
@@ -425,6 +410,8 @@ function fromGql(c: any): Candidate {
       had_apprenticeship_contract: c.identity.hadApprenticeshipContract,
       apprenticeship_contract_details: c.identity.apprenticeshipContractDetails,
       description: c.identity.description,
+      description_source: c.identity.descriptionSource,
+      description_locked: c.identity.descriptionLocked ?? false,
       avatar_updated_at: c.identity.avatarUpdatedAt,
       drive_avatar_file_id: c.identity.driveAvatarFileId,
       avatar_url: (c.identity.avatarUpdatedAt || c.identity.driveAvatarFileId)
@@ -573,7 +560,7 @@ function toGqlUpdateInput(c: Candidate): any {
     ...(c.immersion_company_id !== undefined && { immersionCompanyId: c.immersion_company_id }),
     ...(c.immersion_company_name !== undefined && { immersionCompanyName: c.immersion_company_name }),
     ...(c.immersion_convention_number !== undefined && { immersionConventionNumber: c.immersion_convention_number }),
-    ...(c.immersion_schedule !== undefined && { immersionSchedule: c.immersion_schedule }),
+    ...(c.immersion_schedule !== undefined && { immersionSchedule: toImmersionScheduleInput(c.immersion_schedule) }),
     ...(c.contract_offer_id !== undefined && { contractOfferId: c.contract_offer_id }),
     ...(c.contract_company_id !== undefined && { contractCompanyId: c.contract_company_id }),
     ...(c.contract_company_name !== undefined && { contractCompanyName: c.contract_company_name }),
@@ -593,6 +580,8 @@ function toGqlUpdateInput(c: Candidate): any {
       ...(c.identity.address !== undefined && { address: c.identity.address }),
       ...(c.identity.city !== undefined && { city: c.identity.city }),
       ...(c.identity.description !== undefined && { description: c.identity.description }),
+      ...(c.identity.description_source !== undefined && { descriptionSource: c.identity.description_source }),
+      ...(c.identity.description_locked !== undefined && { descriptionLocked: c.identity.description_locked }),
       ...(c.identity.had_apprenticeship_contract !== undefined && {
         hadApprenticeshipContract: c.identity.had_apprenticeship_contract,
       }),
@@ -845,6 +834,45 @@ export function useCandidateHistory(candidateId: string | null) {
   }
 }
 
+/** Historique des consentements d'un candidat (GDPR_INF_08.2), le plus récent d'abord. */
+export function useCandidateConsentHistory(candidateId: string | null) {
+  const [result, reexecuteQuery] = useQuery({
+    query: GET_CANDIDATE_CONSENT_HISTORY,
+    variables: { candidateId: candidateId ?? '' },
+    context: { url: `${import.meta.env.VITE_API_URL}/api/graphql/candidates` },
+    pause: candidateId === null,
+    requestPolicy: 'network-only',
+  })
+
+  const events: CandidateConsentEvent[] = result.data?.candidateConsentHistory ?? []
+
+  return {
+    events,
+    loading: result.fetching,
+    error: result.error?.message ?? null,
+    refetch: () => reexecuteQuery({ requestPolicy: 'network-only' }),
+  }
+}
+
+/** Retire des consentements ; renvoie l'état des consentements après retrait (snake_case, comme `Candidate`). */
+export function useWithdrawCandidateConsent() {
+  const withdrawConsent = async (id: string, types: ConsentTypeKey[]): Promise<CandidateConsentments> => {
+    const response = await candidateGraphqlClient.mutation(WITHDRAW_CANDIDATE_CONSENT, { id, types })
+    if (response.error) throw new Error(response.error.message.replace(/^\[GraphQL\]\s*/, ''))
+    const c = response.data.withdrawCandidateConsent.consentments
+    return {
+      data_processing: c.dataProcessing,
+      data_sharing: c.dataSharing,
+      ai_processing: c.aiProcessing,
+      photo_processing: c.photoProcessing,
+      consent_date: c.consentDate,
+      consent_version: c.consentVersion,
+    }
+  }
+
+  return { withdrawConsent }
+}
+
 export function useAddCandidateHistoryEntry() {
   const addHistoryEntry = (candidateId: string, description: string) => {
     return candidateGraphqlClient.mutation(ADD_CANDIDATE_HISTORY_ENTRY, { candidateId, description })
@@ -895,6 +923,18 @@ export function useDeleteOfferHistoryEntry() {
   return { deleteEntry }
 }
 
+/**
+ * Override actif/inactif d'une offre de l'annuaire entreprises.
+ * `active` à null rétablit l'héritage du statut de l'AB parente.
+ */
+export function useUpdateOfferActive() {
+  const updateOfferActive = (id: string, active: boolean | null) => {
+    return offerGraphqlClient.mutation(UPDATE_OFFER_ACTIVE, { id, active }).toPromise()
+  }
+
+  return { updateOfferActive }
+}
+
 export function useCreateNeedsAnalysis() {
   const [result, executeMutation] = useMutation(CREATE_NEEDS_ANALYSIS)
 
@@ -934,6 +974,83 @@ export function useNeedsAnalysesPage(first?: number, after?: string, filter?: Of
     error: result.error?.message ?? null,
     refetch: () => reexecuteQuery({ requestPolicy: 'network-only' }),
   }
+}
+
+/**
+ * Annuaire entreprises RH : charge toutes les analyses de besoin, page après page.
+ *
+ * L'annuaire filtre et recherche côté client, il lui faut donc l'intégralité des AB.
+ * Une première page s'affiche immédiatement, les suivantes s'ajoutent en arrière-plan.
+ * `maxPages` n'est qu'un garde-fou anti-boucle (curseur qui ne progresserait pas).
+ */
+export function useAllNeedsAnalysesPage(pageSize = 500, maxPages = 40) {
+  const [items, setItems] = useState<NeedsAnalysis[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [complete, setComplete] = useState(false)
+  const [truncated, setTruncated] = useState(false)
+  const [reloadTick, setReloadTick] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+
+    const load = async () => {
+      const loaded: NeedsAnalysis[] = []
+      let after: string | undefined
+      for (let page = 0; page < maxPages; page++) {
+        const result = await needsAnalysisGraphqlClient
+          .query(GET_NEEDS_ANALYSES_PAGE, { first: pageSize, after }, { requestPolicy: 'network-only' })
+          .toPromise()
+        if (cancelled) return
+        if (result.error) {
+          setError(result.error.message)
+          setLoading(false)
+          return
+        }
+        const payload = result.data?.needsAnalysesPage as
+          | { edges?: { node: NeedsAnalysis }[]; pageInfo?: PageInfo }
+          | undefined
+        const edges = payload?.edges ?? []
+        loaded.push(...edges.map((edge) => edge.node))
+        setItems([...loaded])
+        const info = payload?.pageInfo
+        if (!info?.hasNextPage || !info.endCursor) {
+          setComplete(true)
+          setLoading(false)
+          return
+        }
+        after = info.endCursor
+      }
+      if (cancelled) return
+      // Sécurité : on s'arrête après `maxPages` pages pour ne pas boucler à l'infini.
+      setTruncated(true)
+      setComplete(true)
+      setLoading(false)
+    }
+
+    load().catch((err: unknown) => {
+      if (cancelled) return
+      setError(err instanceof Error ? err.message : 'Erreur de chargement')
+      setLoading(false)
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [pageSize, maxPages, reloadTick])
+
+  // La remise à zéro se fait ici (gestionnaire d'événement) et non dans l'effet,
+  // pour ne pas déclencher de rendu en cascade depuis le corps de l'effet.
+  const refetch = () => {
+    setItems([])
+    setError(null)
+    setLoading(true)
+    setComplete(false)
+    setTruncated(false)
+    setReloadTick((tick) => tick + 1)
+  }
+
+  return { items, loading, error, complete, truncated, refetch }
 }
 
 export function useNeedsAnalysesByCompany(companyID: number | null) {
@@ -1127,11 +1244,13 @@ export function useFilizClasses(degreeId: string | null) {
 
   useEffect(() => {
     if (!degreeId) { setClasses([]); return }
+    let stale = false
     setFetching(true)
     apiJson<{ classes?: typeof classes }>(`/api/filiz/classes?degreeId=${encodeURIComponent(degreeId)}`)
-      .then(data => { setClasses(data.classes ?? []); setError(null) })
-      .catch(err => setError(err.message))
-      .finally(() => setFetching(false))
+      .then(data => { if (!stale) { setClasses(data.classes ?? []); setError(null) } })
+      .catch(err => { if (!stale) setError(err.message) })
+      .finally(() => { if (!stale) setFetching(false) })
+    return () => { stale = true }
   }, [degreeId])
 
   return { classes, fetching, error }

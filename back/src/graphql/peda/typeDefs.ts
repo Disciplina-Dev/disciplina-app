@@ -14,11 +14,20 @@ export const typeDefs = gql`
         sa_finale
     }
 
+    enum AlternantArchiveReason {
+        rupture
+        fin_formation
+    }
+
     type AlternantCompany {
         name: String
         address: String
         mentorName: String
         mentorEmail: String
+        siret: String
+        opco: String
+        contactEmail: String
+        contactPhone: String
         startDate: String
         endDate: String
     }
@@ -42,6 +51,19 @@ export const typeDefs = gql`
         opcoDeclaredAt: String
     }
 
+    type CandidateEmployer {
+        name: String
+        siret: String
+        opco: String
+        address: String
+        mentorName: String
+        contactName: String
+        contactEmail: String
+        contactPhone: String
+        startDate: String
+        sessionId: String
+    }
+
     type Alternant {
         id: ID!
         firstName: String!
@@ -56,10 +78,64 @@ export const typeDefs = gql`
         linkedAlternantIds: [String!]!
         defaillance: AlternantDefaillance
         mentorChanges: [AlternantMentorChange!]!
+        filizInProgress: Boolean!
         archived: Boolean!
         archivedAt: String
+        archiveReason: AlternantArchiveReason
         createdAt: String
         updatedAt: String
+    }
+
+    type SessionPerson {
+        firstName: String!
+        lastName: String!
+        mailAddress: String!
+    }
+
+    type SessionDegree {
+        id: ID!
+        title: String!
+    }
+
+    type SessionSyncResult {
+        degrees: Int!
+        classes: Int!
+    }
+
+    input SessionPersonInput {
+        firstName: String!
+        lastName: String!
+        mailAddress: String!
+    }
+
+    input SessionAddressInput {
+        street: String
+        complement: String
+        city: String
+        postcode: String
+        country: String
+    }
+
+    input CreateSessionInput {
+        degreeId: ID!
+        nom: String!
+        dateDebut: String!
+        dateFin: String!
+        subjectValidation: Boolean!
+        generalEducationDuration: String
+        headTeacher: SessionPersonInput
+        referentTeacher: SessionPersonInput
+        realizationAddress: SessionAddressInput
+    }
+
+    type SessionAddress {
+        housenumber: String!
+        street: String!
+        complement: String!
+        city: String!
+        postcode: String!
+        country: String!
+        formatted: String!
     }
 
     type Session {
@@ -67,9 +143,11 @@ export const typeDefs = gql`
         nom: String!
         filiere: String
         jourCours: String
-        documentTemplateId: String
         dateDebut: String!
         dateFin: String!
+        headTeacher: SessionPerson
+        referentTeacher: SessionPerson
+        realizationAddress: SessionAddress
         alternantCount: Int!
         createdAt: String
         updatedAt: String
@@ -105,6 +183,10 @@ export const typeDefs = gql`
         address: String
         mentorName: String
         mentorEmail: String
+        siret: String
+        opco: String
+        contactEmail: String
+        contactPhone: String
         startDate: String!
         endDate: String
     }
@@ -129,24 +211,6 @@ export const typeDefs = gql`
         email: String
         phone: String
         candidateId: String
-    }
-
-    input CreateSessionInput {
-        nom: String!
-        filiere: String
-        jourCours: String
-        documentTemplateId: String
-        dateDebut: String!
-        dateFin: String!
-    }
-
-    input UpdateSessionInput {
-        nom: String
-        filiere: String
-        jourCours: String
-        documentTemplateId: String
-        dateDebut: String
-        dateFin: String
     }
 
     input AlternantSequenceContactsInput {
@@ -260,8 +324,10 @@ export const typeDefs = gql`
         alternant(id: ID!): Alternant
         alternantSequences(alternantId: ID!): [AlternantSequence!]!
         alternantByEmail(email: String!): AlternantEmailCheck!
+        candidateEmployer(candidateId: ID!): CandidateEmployer
         sessions(search: String): [Session!]!
         session(id: ID!): Session
+        sessionDegrees: [SessionDegree!]!
         sessionAlternants(sessionId: ID!): [Alternant!]!
         ruptures(year: Int!, month: Int!): [Rupture!]!
         alternantRuptures(alternantId: ID!): [Rupture!]!
@@ -277,7 +343,7 @@ export const typeDefs = gql`
         removeAlternantCompany(id: ID!): Alternant
         linkAlternant(id: ID!, otherId: ID!): Alternant
         unlinkAlternant(id: ID!, otherId: ID!): Alternant
-        archiveAlternant(id: ID!): Alternant
+        archiveAlternant(id: ID!, reason: AlternantArchiveReason = rupture): Alternant
         unarchiveAlternant(id: ID!): Alternant
         reportCompanyDefaillance(alternantId: ID!, reason: String!): Alternant
         resolveCompanyDefaillance(alternantId: ID!): Alternant
@@ -290,11 +356,6 @@ export const typeDefs = gql`
         completeSequence(id: ID!, realiseeLe: String!): AlternantSequence
         markSequence(id: ID!, status: AlternantSequenceStatus!): AlternantSequence
         deleteSequence(id: ID!): Boolean!
-        createSession(input: CreateSessionInput!): Session!
-        updateSession(id: ID!, input: UpdateSessionInput!): Session
-        deleteSession(id: ID!): Boolean!
-        assignAlternantToSession(sessionId: ID!, alternantId: ID!): Session
-        removeAlternantFromSession(sessionId: ID!, alternantId: ID!): Session
         declareRupture(input: DeclareRuptureInput!): Rupture!
         updateRupture(id: ID!, input: UpdateRuptureInput!): Rupture
         deleteRupture(id: ID!): Boolean!
@@ -305,5 +366,8 @@ export const typeDefs = gql`
             sequenceId: ID!
             input: SaveAlternantSequenceDocumentInput!
         ): AlternantSequenceDocument!
+        renameSession(id: ID!, nom: String!): Session
+        createSession(input: CreateSessionInput!): Session!
+        syncSessionReference: SessionSyncResult!
     }
 `;

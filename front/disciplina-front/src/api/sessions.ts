@@ -1,7 +1,7 @@
 import { gql } from 'urql'
 import { pedaGraphqlClient } from '@/graphql/client'
 import type { Alternant } from '@/types/alternant'
-import type { CreateSessionInput, Session, UpdateSessionInput } from '@/types/session'
+import type { CreateSessionInput, Session, SessionDegree } from '@/types/session'
 
 const SESSION_FIELDS = gql`
   fragment SessionFields on Session {
@@ -9,9 +9,27 @@ const SESSION_FIELDS = gql`
     nom
     filiere
     jourCours
-    documentTemplateId
     dateDebut
     dateFin
+    headTeacher {
+      firstName
+      lastName
+      mailAddress
+    }
+    referentTeacher {
+      firstName
+      lastName
+      mailAddress
+    }
+    realizationAddress {
+      housenumber
+      street
+      complement
+      city
+      postcode
+      country
+      formatted
+    }
     alternantCount
     createdAt
     updatedAt
@@ -36,30 +54,6 @@ const GET_SESSION = gql`
   ${SESSION_FIELDS}
 `
 
-const CREATE_SESSION = gql`
-  mutation CreateSession($input: CreateSessionInput!) {
-    createSession(input: $input) {
-      ...SessionFields
-    }
-  }
-  ${SESSION_FIELDS}
-`
-
-const UPDATE_SESSION = gql`
-  mutation UpdateSession($id: ID!, $input: UpdateSessionInput!) {
-    updateSession(id: $id, input: $input) {
-      ...SessionFields
-    }
-  }
-  ${SESSION_FIELDS}
-`
-
-const DELETE_SESSION = gql`
-  mutation DeleteSession($id: ID!) {
-    deleteSession(id: $id)
-  }
-`
-
 const SESSION_ALTERNANTS = gql`
   query SessionAlternants($sessionId: ID!) {
     sessionAlternants(sessionId: $sessionId) {
@@ -78,22 +72,40 @@ const SESSION_ALTERNANTS = gql`
   }
 `
 
-const ASSIGN_ALTERNANT = gql`
-  mutation AssignAlternantToSession($sessionId: ID!, $alternantId: ID!) {
-    assignAlternantToSession(sessionId: $sessionId, alternantId: $alternantId) {
+const RENAME_SESSION = gql`
+  mutation RenameSession($id: ID!, $nom: String!) {
+    renameSession(id: $id, nom: $nom) {
       ...SessionFields
     }
   }
   ${SESSION_FIELDS}
 `
 
-const REMOVE_ALTERNANT = gql`
-  mutation RemoveAlternantFromSession($sessionId: ID!, $alternantId: ID!) {
-    removeAlternantFromSession(sessionId: $sessionId, alternantId: $alternantId) {
+const CREATE_SESSION = gql`
+  mutation CreateSession($input: CreateSessionInput!) {
+    createSession(input: $input) {
       ...SessionFields
     }
   }
   ${SESSION_FIELDS}
+`
+
+const SYNC_SESSION_REFERENCE = gql`
+  mutation SyncSessionReference {
+    syncSessionReference {
+      degrees
+      classes
+    }
+  }
+`
+
+const SESSION_DEGREES = gql`
+  query SessionDegrees {
+    sessionDegrees {
+      id
+      title
+    }
+  }
 `
 
 function unwrap<T>(res: { error?: { message: string }; data?: T }): T {
@@ -115,21 +127,6 @@ export async function fetchSession(id: string): Promise<Session | null> {
   return unwrap<{ session: Session | null }>(res).session
 }
 
-export async function createSession(input: CreateSessionInput): Promise<Session> {
-  const res = await pedaGraphqlClient.mutation(CREATE_SESSION, { input })
-  return unwrap<{ createSession: Session }>(res).createSession
-}
-
-export async function updateSession(id: string, input: UpdateSessionInput): Promise<Session | null> {
-  const res = await pedaGraphqlClient.mutation(UPDATE_SESSION, { id, input })
-  return unwrap<{ updateSession: Session | null }>(res).updateSession
-}
-
-export async function deleteSession(id: string): Promise<boolean> {
-  const res = await pedaGraphqlClient.mutation(DELETE_SESSION, { id })
-  return unwrap<{ deleteSession: boolean }>(res).deleteSession
-}
-
 export async function fetchSessionAlternants(sessionId: string): Promise<Alternant[]> {
   const res = await pedaGraphqlClient.query(
     SESSION_ALTERNANTS,
@@ -139,15 +136,22 @@ export async function fetchSessionAlternants(sessionId: string): Promise<Alterna
   return unwrap<{ sessionAlternants: Alternant[] }>(res).sessionAlternants
 }
 
-export async function assignAlternantToSession(sessionId: string, alternantId: string): Promise<Session | null> {
-  const res = await pedaGraphqlClient.mutation(ASSIGN_ALTERNANT, { sessionId, alternantId })
-  return unwrap<{ assignAlternantToSession: Session | null }>(res).assignAlternantToSession
+export async function renameSession(id: string, nom: string): Promise<Session | null> {
+  const res = await pedaGraphqlClient.mutation(RENAME_SESSION, { id, nom })
+  return unwrap<{ renameSession: Session | null }>(res).renameSession
 }
 
-export async function removeAlternantFromSession(
-  sessionId: string,
-  alternantId: string,
-): Promise<Session | null> {
-  const res = await pedaGraphqlClient.mutation(REMOVE_ALTERNANT, { sessionId, alternantId })
-  return unwrap<{ removeAlternantFromSession: Session | null }>(res).removeAlternantFromSession
+export async function createSession(input: CreateSessionInput): Promise<Session> {
+  const res = await pedaGraphqlClient.mutation(CREATE_SESSION, { input })
+  return unwrap<{ createSession: Session }>(res).createSession
+}
+
+export async function fetchSessionDegrees(): Promise<SessionDegree[]> {
+  const res = await pedaGraphqlClient.query(SESSION_DEGREES, {}, { requestPolicy: 'network-only' })
+  return unwrap<{ sessionDegrees: SessionDegree[] }>(res).sessionDegrees
+}
+
+export async function syncSessionReference(): Promise<{ degrees: number; classes: number }> {
+  const res = await pedaGraphqlClient.mutation(SYNC_SESSION_REFERENCE, {})
+  return unwrap<{ syncSessionReference: { degrees: number; classes: number } }>(res).syncSessionReference
 }

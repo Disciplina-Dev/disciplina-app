@@ -176,82 +176,25 @@ describe('GraphQL peda alternant document templates (#888)', () => {
         expect(res.data.saveAlternantSequenceDocument.maitreApprentissage).toContain('<p>ok</p>');
     });
 
-    it('resolves a periodique sequence using the template chosen on its Session', async () => {
+    // Les sessions sont devenues des promotions Filiz en lecture seule : le modèle
+    // périodique ne peut plus y être choisi, une SA périodique démarre donc vierge.
+    it('resolves a periodique sequence to a blank document (no template)', async () => {
         const auth = pedaAuth();
         const suffix = Date.now();
 
-        const template = (
-            await gqlFetch(
-                auth,
-                `mutation($input: AlternantDocumentTemplateInput!) {
-                    createAlternantDocumentTemplate(input: $input) { id type }
-                }`,
-                {
-                    input: {
-                        label: `TP TEST ${suffix}`,
-                        maitreApprentissage: '<p>Modèle périodique MA</p>',
-                        alternant: '<p>Modèle périodique Alternant</p>',
-                        formateur: '<p>Modèle périodique Formateur</p>',
-                    },
-                },
-            )
-        ).data.createAlternantDocumentTemplate;
-        expect(template.type).toBe('periodique');
-
-        const session = (
-            await gqlFetch(
-                auth,
-                `mutation($input: CreateSessionInput!) { createSession(input: $input) { id documentTemplateId } }`,
-                {
-                    input: {
-                        nom: `Session Doc ${suffix}`,
-                        dateDebut: '2026-09-01',
-                        dateFin: '2027-06-30',
-                        documentTemplateId: template.id,
-                    },
-                },
-            )
-        ).data.createSession;
-        expect(session.documentTemplateId).toBe(template.id);
-
-        const created = (
-            await gqlFetch(auth, CREATE_ALTERNANT, { input: alternantInput(suffix, { sessionId: session.id }) })
-        ).data.createAlternant;
+        const created = (await gqlFetch(auth, CREATE_ALTERNANT, { input: alternantInput(suffix) })).data
+            .createAlternant;
         const seqs = await sequencesOf(auth, created.id);
         const periodique = seqs.find((s) => s.numero === 3);
         expect(periodique?.type).toBe('periodique');
 
         const doc = await gqlFetch(
             auth,
-            `query($id: ID!) { alternantSequenceDocument(sequenceId: $id) { maitreApprentissage isSnapshotted } }`,
+            `query($id: ID!) { alternantSequenceDocument(sequenceId: $id) { maitreApprentissage isSnapshotted template { maitreApprentissage } } }`,
             { id: periodique!.id },
         );
-        expect(doc.data.alternantSequenceDocument).toMatchObject({
-            maitreApprentissage: '<p>Modèle périodique MA</p>',
-            isSnapshotted: false,
-        });
-    });
-
-    it('rejects a Session pointing documentTemplateId at a system (j15/j10w) template', async () => {
-        const auth = pedaAuth();
-        const suffix = Date.now();
-        const j15Template = (await gqlFetch(auth, `query { alternantDocumentTemplates(type: j15) { id } }`)).data
-            .alternantDocumentTemplates[0];
-
-        const res = await gqlFetch(
-            auth,
-            `mutation($input: CreateSessionInput!) { createSession(input: $input) { id } }`,
-            {
-                input: {
-                    nom: `Session Invalide ${suffix}`,
-                    dateDebut: '2026-09-01',
-                    dateFin: '2027-06-30',
-                    documentTemplateId: j15Template.id,
-                },
-            },
-        );
-        expect(res.errors).toBeDefined();
-        expect(String(res.errors[0].message)).toMatch(/Modèle de document invalide/);
+        expect(doc.data.alternantSequenceDocument.isSnapshotted).toBe(false);
+        expect(doc.data.alternantSequenceDocument.template).toBeNull();
     });
 
     it('rejects deleting a system template but allows deleting a périodique one', async () => {

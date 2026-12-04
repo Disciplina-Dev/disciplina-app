@@ -1,8 +1,15 @@
+/** Raison de l'archivage d'un alternant. */
+export type AlternantArchiveReason = 'rupture' | 'fin_formation'
+
 export interface AlternantCompany {
   name: string | null
   address: string | null
   mentorName: string | null
   mentorEmail: string | null
+  siret: string | null
+  opco: string | null
+  contactEmail: string | null
+  contactPhone: string | null
   startDate: string | null
   endDate: string | null
 }
@@ -44,9 +51,13 @@ export interface Alternant {
   linkedAlternantIds: string[]
   defaillance: AlternantDefaillance | null
   mentorChanges: AlternantMentorChange[]
+  /** `true` = folder Filiz encore à son étape de départ (dossier pas fini de remplir). */
+  filizInProgress: boolean
   /** `true` = archivé suite à une rupture « quitte la formation ». */
   archived: boolean
   archivedAt: string | null
+  /** Raison de l'archivage — `null` si actif. */
+  archiveReason: AlternantArchiveReason | null
   createdAt: string | null
   updatedAt: string | null
 }
@@ -98,6 +109,10 @@ export interface CreateAlternantInput {
     address?: string | null
     mentorName?: string | null
     mentorEmail?: string | null
+    siret?: string | null
+    opco?: string | null
+    contactEmail?: string | null
+    contactPhone?: string | null
     startDate: string
     endDate?: string | null
   }

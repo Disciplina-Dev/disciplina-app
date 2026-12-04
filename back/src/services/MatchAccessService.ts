@@ -6,12 +6,15 @@ import { ExternalAccessRow } from '../types/db-rows.types';
 import { ExternalAccessService } from './ExternalAccessService';
 import { MatchedCandidateStatus, MatchingCandidate } from '../types/matching.types';
 import { CandidateHistoryService } from './CandidateHistoryService';
+import { CandidateService } from './CandidateService';
 import { CandidateHistoryType } from '../types/candidate.types';
 import { OfferHistoryService } from './OfferHistoryService';
 import { InterviewMailService } from './InterviewMailService';
 import { TodoService } from './TodoService';
+import { NotificationService } from './NotificationService';
 import { UserRepository } from '../repositories/mysql/UserRepository';
 import { ConsentType, hasConsent } from './consentGuard';
+import { buildMatchingLink } from '../utils/matchingLink';
 
 /** Session déjà complétée : toute action de soumission est refusée. */
 export class SessionAlreadyCompletedError extends Error {}
@@ -88,6 +91,8 @@ export class MatchAccessService {
         private readonly todoService = new TodoService(),
         private readonly userRepository = new UserRepository(),
         private readonly candidateRepository = new CandidateRepository(),
+        private readonly notificationService = new NotificationService(),
+        private readonly candidateService = new CandidateService(),
     ) {}
 
     async createSession(input: CreateSessionInput): Promise<SessionCredentials> {
@@ -96,6 +101,7 @@ export class MatchAccessService {
 
         const proposed = buildProposedCandidates(offer, input.candidates);
         await this.assertSharingConsent(proposed);
+        await this.persistProposedDescriptions(proposed, input.candidates);
         await this.offerRepository.setProposedCandidates(input.offerId, proposed);
         for (const candidate of proposed) {
             await this.candidateHistoryService.recordAuto(
@@ -156,9 +162,33 @@ export class MatchAccessService {
         }
     }
 
-    async getContext(
-        signature: string,
-    ): Promise<{
+    /**
+     * La description éditée dans la modale de proposition est désormais celle de
+     * la fiche candidat : on la persiste (source `manual`). Une description
+     * verrouillée est immuable — on réutilise alors le texte de la fiche pour la
+     * proposition au lieu de le modifier.
+     */
+    private async persistProposedDescriptions(
+        proposed: MatchingCandidate[],
+        inputs: CreateSessionInput['candidates'],
+    ): Promise<void> {
+        const inputById = new Map(inputs.map((candidate) => [candidate.id, candidate]));
+        for (const candidate of proposed) {
+            const input = inputById.get(candidate.id);
+            if (!input) continue;
+            const state = await this.candidateService.getDescriptionState(candidate.id);
+            if (!state) continue;
+            if (state.locked) {
+                candidate.description = state.description ?? '';
+                continue;
+            }
+            if (input.description === undefined) continue;
+            if ((state.description ?? '').trim() === input.description.trim()) continue;
+            await this.candidateService.saveDescriptionFromProposal(candidate.id, input.description);
+        }
+    }
+
+    async getContext(signature: string): Promise<{
         rhEmail: string | null;
         companyEmail: string | null;
         offerUuid: string;
@@ -244,7 +274,14 @@ export class MatchAccessService {
                 answer.status === MatchedCandidateStatus.INTERVIEW ||
                 answer.status === MatchedCandidateStatus.IMMERSING
             ) {
-                await this.notifyRhCandidateKept(row.reference_key, answer.candidateId, offer.company_infos?.name);
+                await this.notifyRhCandidateKept(
+                    row.reference_key,
+                    answer.candidateId,
+                    answer.status,
+                    offer.company_infos?.name,
+                    candidate?.full_name,
+                    offer.needs_analysis_id,
+                );
                 if (slotsAnswer?.interviewSlots?.length) {
                     await this.triggerInterviewAccess(
                         row.reference_key,
@@ -260,18 +297,40 @@ export class MatchAccessService {
     }
 
     // L'entreprise a fini son matching pour ce candidat : To-Do RH pour organiser
-    // l'entretien / l'immersion puis en partager la conclusion.
-    private async notifyRhCandidateKept(offerId: string, candidateId: string, companyName?: string): Promise<void> {
+    // l'entretien / l'immersion puis en partager la conclusion, et notification
+    // in-app pour que toute l'équipe RH voie la réponse sans attendre la To-Do.
+    private async notifyRhCandidateKept(
+        offerId: string,
+        candidateId: string,
+        status: MatchedCandidateStatus,
+        companyName?: string,
+        candidateName?: string,
+        needsAnalysisId?: string | null,
+    ): Promise<void> {
         const rhUsers = (await this.userRepository.findByRoleIds([2])) ?? [];
         const company = companyName ?? "l'entreprise";
+        const name = candidateName ?? 'Un candidat';
+        const favorite = status === MatchedCandidateStatus.IMMERSING;
+        const link = buildMatchingLink(offerId, needsAnalysisId);
         await Promise.all(
-            rhUsers.map((user) =>
-                this.todoService.createSystemTodo(
+            rhUsers.map(async (user) => {
+                await this.todoService.createSystemTodo(
                     user.id,
                     `Organiser l'entretien du candidat retenu par ${company}`,
                     `interview:${offerId}:${candidateId}`,
-                ),
-            ),
+                );
+                await this.notificationService.create({
+                    userId: user.id,
+                    type: favorite ? 'company_candidate_favorite' : 'company_interview_request',
+                    category: 'candidate',
+                    level: favorite ? 'success' : 'info',
+                    title: favorite ? "Coup de cœur de l'entreprise" : "Entretien demandé par l'entreprise",
+                    message: favorite
+                        ? `${company} a eu un coup de cœur pour ${name} (immersion proposée).`
+                        : `${company} souhaite un entretien avec ${name}.`,
+                    link,
+                });
+            }),
         );
     }
 

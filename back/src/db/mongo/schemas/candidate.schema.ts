@@ -22,7 +22,6 @@ import {
     Synthesis,
     ClassMarkerResult,
     CandidateOwner,
-    EmergencyContact,
     CandidateConsentments,
     CandidateRelanceEntry,
 } from '../../../types/candidate.types';
@@ -33,17 +32,6 @@ const ownerSchema = new Schema<CandidateOwner>(
         user_id: { type: Number, required: true },
         name: { type: String, required: true },
         sector: { type: String },
-    },
-    { _id: false },
-);
-
-const emergencyContactSchema = new Schema<EmergencyContact>(
-    {
-        last_name: { type: String },
-        first_name: { type: String },
-        relationship: { type: String },
-        phone: { type: String },
-        email: { type: String },
     },
     { _id: false },
 );
@@ -65,6 +53,7 @@ const encryptedSsnSchema = new Schema<EncryptedSsn>(
         encrypted: { type: String, required: true },
         iv: { type: String, required: true },
         tag: { type: String, required: true },
+        kid: { type: String },
     },
     { _id: false },
 );
@@ -76,20 +65,29 @@ const identitySchema = new Schema<Identity>(
         date_of_birth: { type: Date },
         place_of_birth: { type: String },
         department_of_birth: { type: String },
+        born_in_france: { type: Boolean },
+        nationality: { type: Number, enum: [1, 2, 3] },
+        residence_permit: { type: Boolean },
         age: { type: Number },
         sex: { type: String },
         address: { type: String },
         postal_code: { type: String },
         city: { type: String },
+        country: { type: String },
         email: { type: String, required: true },
         phone: { type: String, required: true },
         driving_license_b: { type: Boolean },
         has_vehicle: { type: Boolean },
         transport_means: { type: String },
-        psh_referral_request: { type: Boolean },
+        // Chiffré au repos (GDPR_INF_02.3) : chaîne `h1:…` (health-cipher.ts) ; Mixed tolère le booléen en clair d'avant backfill.
+        psh_referral_request: { type: Schema.Types.Mixed },
         had_apprenticeship_contract: { type: Boolean },
         apprenticeship_contract_details: { type: String },
         description: { type: String },
+        // `auto` : résumé régénéré à chaque mise à jour ; `manual` : texte RH protégé.
+        description_source: { type: String, enum: ['auto', 'manual'] },
+        // Verrou : gèle la description contre toute modification (dont la régénération auto).
+        description_locked: { type: Boolean },
         avatar_updated_at: { type: Date },
         drive_avatar_file_id: { type: String },
     },
@@ -209,7 +207,7 @@ const pedagogicalRecommendationsSchema = new Schema<PedagogicalRecommendations>(
         time_management_support: { type: Boolean },
         professional_posture_work: { type: Boolean },
         enhanced_company_immersion: { type: Boolean },
-        psh_specific_support: { type: Boolean },
+        psh_specific_support: { type: Schema.Types.Mixed }, // chiffré (GDPR_INF_02.3)
         individual_follow_up: { type: Boolean },
         language_training: { type: Boolean },
         stress_management_follow_up: { type: Boolean },
@@ -221,7 +219,7 @@ const synthesisSchema = new Schema<Synthesis>(
     {
         feasibility_conclusion: { type: String },
         pathway_relevance: { type: String },
-        special_needs: { type: String },
+        special_needs: { type: String }, // chiffré (GDPR_INF_02.3) : chaîne `h1:…`
         pedagogical_recommendations: { type: pedagogicalRecommendationsSchema },
         other_recommendations: { type: String },
         important_note: { type: String },
@@ -245,6 +243,10 @@ const classMarkerResultSchema = new Schema<ClassMarkerResult>(
         duration: { type: String },
         pdf_link: { type: String },
         questions: { type: [Schema.Types.Mixed], default: undefined },
+        source: { type: String, enum: ['classmarker', 'internal'] },
+        questionnaire_id: { type: String },
+        attempt_id: { type: String },
+        tab_switch_count: { type: Number },
     },
     { _id: false },
 );
@@ -262,9 +264,17 @@ const candidateRelanceSchema = new Schema<CandidateRelanceEntry>(
     { _id: false },
 );
 
+// Créneau d'immersion : un jour peut porter deux plages facultatives (matin et
+// après-midi). Les champs legacy `start_hour`/`end_hour` restent déclarés pour
+// relire les fiches écrites avant le découpage ; l'API n'écrit plus que les
+// quatre nouveaux champs.
 const immersionScheduleSlotSchema = new Schema(
     {
         day: { type: String, default: null },
+        morning_start_hour: { type: String, default: null },
+        morning_end_hour: { type: String, default: null },
+        afternoon_start_hour: { type: String, default: null },
+        afternoon_end_hour: { type: String, default: null },
         start_hour: { type: String, default: null },
         end_hour: { type: String, default: null },
     },
@@ -283,7 +293,8 @@ const candidateSchema = new Schema<Candidate & Document>(
             default: undefined,
         },
         identity: { type: identitySchema, required: true },
-        emergency_contact: { type: emergencyContactSchema },
+        // Chiffré en bloc (GDPR_INF_02.3) : chaîne `h1:…` ; Mixed tolère l'objet en clair d'avant backfill.
+        emergency_contact: { type: Schema.Types.Mixed },
         consentments: { type: consentmentsSchema },
         status: { type: String, enum: Object.values(CandidateStatus), required: true },
         written_test_score: { type: Number, min: 0, max: 20 },

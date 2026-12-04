@@ -32,6 +32,12 @@ export enum SchoolLevel {
 }
 
 /** Libellés français des niveaux d'études (affichage UI). */
+export const NATIONALITY_LABELS: Record<number, string> = {
+    1: 'Française',
+    2: 'Pays européen',
+    3: 'Autre',
+};
+
 export const SCHOOL_LEVEL_LABELS: Record<SchoolLevel, string> = {
     [SchoolLevel.CAP_BEP_WITH_1Y_EXP]: 'CAP/BEP + 1 an exp.',
     [SchoolLevel.PREMIERE_TERMINALE]: '1ère / Terminale',
@@ -166,10 +172,14 @@ export interface Identity {
     date_of_birth?: string;                 // Date de naissance (optionnel)
     place_of_birth?: string;              // Lieu de naissance
     department_of_birth?: string;         // Département de naissance
+    born_in_france?: boolean;             // Né en France (exigé par Filiz)
+    nationality?: 1 | 2 | 3;              // 1 : française, 2 : pays européen, 3 : autre (exigé par Filiz)
+    residence_permit?: boolean;           // Titre de séjour autorisant à travailler (nationalité « autre »)
     age?: number;                         // Âge actuel (calculé ou fourni)
     address?: string;                     // Adresse (numéro et rue)
     postal_code?: string;                 // Code postal
     city?: string;                        // Ville
+    country?: string;                     // Pays de résidence
     sex?: string;                         // Sexe (FILLE / GARCON)
     email: string;                        // Adresse email (requis, unique)
     phone: string;                        // Téléphone (requis)
@@ -180,6 +190,8 @@ export interface Identity {
     had_apprenticeship_contract?: boolean; // A déjà eu un contrat d'apprentissage
     apprenticeship_contract_details?: string; // Détails du contrat d'apprentissage (si oui)
     description?: string;                  // Descriptif libre du candidat (contexte matching)
+    description_source?: 'auto' | 'manual'; // Provenance : résumé auto régénérable ou texte RH protégé
+    description_locked?: boolean;          // Verrou : tant qu'il est actif, la description est immuable
     avatar_url?: string;
     avatar_updated_at?: string;
     drive_avatar_file_id?: string;
@@ -283,6 +295,19 @@ export interface MatchedOfferCompanyInfos {
     name?: string;
 }
 
+/**
+ * Créneau d'immersion : un jour peut porter deux plages facultatives (matin et
+ * après-midi). Les champs sont tous optionnels — une seule plage, ou un
+ * horaire continu (matin début → après-midi fin, sans coupure) restent valides.
+ */
+export interface ImmersionScheduleSlot {
+    day?: string | null;
+    morningStartHour?: string | null;
+    morningEndHour?: string | null;
+    afternoonStartHour?: string | null;
+    afternoonEndHour?: string | null;
+}
+
 export interface MatchedOffer {
     id: string;
     needsAnalysisId?: string;
@@ -321,6 +346,19 @@ export interface CandidateConsentments {
     consent_version: string;
 }
 
+/** Types de consentement (enum GraphQL `ConsentType`, GDPR_INF_08.2). */
+export type ConsentTypeKey = 'DATA_PROCESSING' | 'DATA_SHARING' | 'AI_PROCESSING' | 'PHOTO_PROCESSING';
+
+/** Événement de l'historique des consentements (octroi / retrait, horodatage serveur). */
+export interface CandidateConsentEvent {
+    consentType: ConsentTypeKey;
+    action: 'GRANT' | 'WITHDRAW';
+    consentVersion: string;
+    source: 'CREATE' | 'UPDATE' | 'WITHDRAWAL' | 'BACKFILL';
+    recordedByName: string | null;
+    recordedAt: string;
+}
+
 export interface CandidateRelanceEntry {
     sent_at: string; // date d'envoi (ISO)
     kind: 'availability' | 'template';
@@ -350,7 +388,7 @@ export interface Candidate {
     immersion_company_id?: number;
     immersion_company_name?: string;
     immersion_convention_number?: string;
-    immersion_schedule?: ScheduleSlot[];
+    immersion_schedule?: ImmersionScheduleSlot[];
     contract_offer_id?: string;
     contract_company_id?: number;
     contract_company_name?: string;

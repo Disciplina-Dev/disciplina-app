@@ -2,69 +2,116 @@ import { useEffect, useState } from 'react'
 import { IconClose, IconTraining } from '@/components/ui/icons'
 import Button from '@/components/ui/Button'
 import InputField from '@/components/ui/InputField'
-import { createSession, updateSession } from '@/api/sessions'
-import { fetchPeriodicTemplates } from '@/api/alternantDocumentTemplates'
-import { JOURS_COURS, type Session } from '@/types/session'
-import type { AlternantDocumentTemplate } from '@/types/alternantDocumentTemplate'
+import { createSession, fetchSessionDegrees } from '@/api/sessions'
+import type { Session, SessionDegree } from '@/types/session'
 
 interface SessionFormModalProps {
-  /** Mode édition : pré-remplit le formulaire. */
-  initial?: Session
   onClose: () => void
   onSaved?: (session: Session) => void
 }
 
-export default function SessionFormModal({ initial, onClose, onSaved }: SessionFormModalProps) {
-  const isEdit = Boolean(initial)
-  const [nom, setNom] = useState(initial?.nom ?? '')
-  const [filiere, setFiliere] = useState(initial?.filiere ?? '')
-  const [jourCours, setJourCours] = useState(initial?.jourCours ?? '')
-  const [documentTemplateId, setDocumentTemplateId] = useState(initial?.documentTemplateId ?? '')
-  const [dateDebut, setDateDebut] = useState(initial?.dateDebut ? initial.dateDebut.slice(0, 10) : '')
-  const [dateFin, setDateFin] = useState(initial?.dateFin ? initial.dateFin.slice(0, 10) : '')
+const EMPTY_PERSON = { firstName: '', lastName: '', mailAddress: '' }
+const EMPTY_ADDRESS = { street: '', complement: '', postcode: '', city: '', country: '' }
 
-  const [documentTemplates, setDocumentTemplates] = useState<AlternantDocumentTemplate[]>([])
+const selectClass =
+  'w-full rounded-[var(--radius-md)] border border-[var(--ds-border)] bg-[var(--ds-surface)] py-2.5 pl-4 pr-4 text-sm text-[var(--ds-text)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--ds-accent)] focus:ring-2 focus:ring-[var(--ds-accent)]/15'
+
+function PersonFields({
+  prefix,
+  title,
+  value,
+  onChange,
+}: {
+  prefix: string
+  title: string
+  value: typeof EMPTY_PERSON
+  onChange: (v: typeof EMPTY_PERSON) => void
+}) {
+  return (
+    <fieldset className="space-y-3">
+      <legend className="mb-2 text-[13px] font-semibold text-[var(--ds-text-muted)]">{title}</legend>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <InputField
+          id={`${prefix}-prenom`}
+          label="Prénom"
+          value={value.firstName}
+          onChange={(e) => onChange({ ...value, firstName: e.target.value })}
+        />
+        <InputField
+          id={`${prefix}-nom`}
+          label="Nom"
+          value={value.lastName}
+          onChange={(e) => onChange({ ...value, lastName: e.target.value })}
+        />
+      </div>
+      <InputField
+        id={`${prefix}-mail`}
+        label="Email"
+        type="email"
+        value={value.mailAddress}
+        onChange={(e) => onChange({ ...value, mailAddress: e.target.value })}
+      />
+    </fieldset>
+  )
+}
+
+export default function SessionFormModal({ onClose, onSaved }: SessionFormModalProps) {
+  const [degrees, setDegrees] = useState<SessionDegree[]>([])
+  const [degreeId, setDegreeId] = useState('')
+  const [nom, setNom] = useState('')
+  const [dateDebut, setDateDebut] = useState('')
+  const [dateFin, setDateFin] = useState('')
+  const [subjectValidation, setSubjectValidation] = useState(false)
+  const [generalEducationDuration, setGeneralEducationDuration] = useState('')
+  const [headTeacher, setHeadTeacher] = useState(EMPTY_PERSON)
+  const [referentTeacher, setReferentTeacher] = useState(EMPTY_PERSON)
+  const [address, setAddress] = useState(EMPTY_ADDRESS)
+
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    fetchPeriodicTemplates().then(setDocumentTemplates).catch(() => setDocumentTemplates([]))
+    let alive = true
+    fetchSessionDegrees().then(
+      (rows) => alive && setDegrees(rows),
+      (e: unknown) => alive && setError(e instanceof Error ? e.message : 'Chargement des formations impossible'),
+    )
+    return () => {
+      alive = false
+    }
   }, [])
+
+  // Un enseignant n'est envoyé que complet ; sinon Filiz reprend celui de la formation.
+  function personOrNull(p: typeof EMPTY_PERSON, label: string) {
+    const filled = Object.values(p).filter((v) => v.trim()).length
+    if (filled === 0) return null
+    if (filled < 3) throw new Error(`${label} : prénom, nom et email sont requis.`)
+    return { firstName: p.firstName.trim(), lastName: p.lastName.trim(), mailAddress: p.mailAddress.trim() }
+  }
 
   async function handleSubmit(e?: { preventDefault: () => void }) {
     e?.preventDefault()
     setError(null)
-    if (!nom.trim()) {
-      setError('Le nom de la session est obligatoire.')
-      return
-    }
-    if (!dateDebut) {
-      setError('La date de début est obligatoire.')
-      return
-    }
-    if (!dateFin) {
-      setError('La date de fin est obligatoire.')
-      return
-    }
-    if (dateFin < dateDebut) {
-      setError('La date de fin doit être postérieure à la date de début.')
-      return
-    }
+    if (!degreeId) return setError('La formation est obligatoire.')
+    if (!nom.trim()) return setError('Le nom de la promotion est obligatoire.')
+    if (!dateDebut) return setError('La date de début est obligatoire.')
+    if (!dateFin) return setError('La date de fin est obligatoire.')
+    if (dateFin < dateDebut) return setError('La date de fin doit être postérieure à la date de début.')
 
     setLoading(true)
     try {
-      const payload = {
+      const filledAddress = Object.fromEntries(Object.entries(address).filter(([, v]) => v.trim()))
+      const saved = await createSession({
+        degreeId,
         nom: nom.trim(),
-        filiere: filiere.trim() || null,
-        jourCours: jourCours || null,
-        documentTemplateId: documentTemplateId || null,
         dateDebut,
         dateFin,
-      }
-      const saved = isEdit && initial
-        ? await updateSession(initial.id, payload)
-        : await createSession(payload)
-      if (!saved) throw new Error('Enregistrement échoué')
+        subjectValidation,
+        generalEducationDuration: generalEducationDuration.trim() || null,
+        headTeacher: personOrNull(headTeacher, 'Responsable pédagogique'),
+        referentTeacher: personOrNull(referentTeacher, 'Professeur référent'),
+        realizationAddress: Object.keys(filledAddress).length > 0 ? filledAddress : null,
+      })
       onSaved?.(saved)
       onClose()
     } catch (err) {
@@ -76,12 +123,12 @@ export default function SessionFormModal({ initial, onClose, onSaved }: SessionF
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-[var(--ds-text)] backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-[var(--ds-text)]/50 backdrop-blur-sm" onClick={onClose} />
       <div className="relative flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-[var(--ds-surface)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--ds-border)] px-6 py-4">
           <h2 className="flex items-center gap-2 text-lg font-bold text-[var(--ds-text)]">
             <IconTraining width={20} height={20} className="text-teal-700" />
-            {isEdit ? 'Modifier la session' : 'Nouvelle session'}
+            Nouvelle session
           </h2>
           <button
             onClick={onClose}
@@ -93,61 +140,32 @@ export default function SessionFormModal({ initial, onClose, onSaved }: SessionF
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="session-degree" className="text-[13px] font-semibold text-[var(--ds-text-muted)]">
+              Formation *
+            </label>
+            <select
+              id="session-degree"
+              value={degreeId}
+              onChange={(e) => setDegreeId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">— Choisir une formation —</option>
+              {degrees.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.title}
+                </option>
+              ))}
+            </select>
+          </div>
           <InputField
             id="session-nom"
-            label="Nom de la session"
+            label="Nom de la promotion"
             required
             value={nom}
             onChange={(e) => setNom(e.target.value)}
-            placeholder="Ex : BTS MCO 2025 Groupe A"
+            placeholder="Ex : BTS MCO 2026 Groupe A"
           />
-          <InputField
-            id="session-filiere"
-            label="Filière"
-            value={filiere}
-            onChange={(e) => setFiliere(e.target.value)}
-            placeholder="Ex : Management Commercial"
-          />
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="session-jour" className="text-[13px] font-semibold text-[var(--ds-text-muted)]">
-              Jour de cours
-            </label>
-            <select
-              id="session-jour"
-              value={jourCours}
-              onChange={(e) => setJourCours(e.target.value)}
-              className="w-full rounded-[var(--radius-md)] border border-[var(--ds-border)] bg-[var(--ds-surface)] py-2.5 pl-4 pr-4 text-sm text-[var(--ds-text)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--ds-accent)] focus:ring-2 focus:ring-[var(--ds-accent)]/15"
-            >
-              <option value="">— Choisir un jour —</option>
-              {JOURS_COURS.map((j) => (
-                <option key={j} value={j}>
-                  {j}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="session-document-template" className="text-[13px] font-semibold text-[var(--ds-text-muted)]">
-              Modèle de document (SA périodiques)
-            </label>
-            <select
-              id="session-document-template"
-              value={documentTemplateId}
-              onChange={(e) => setDocumentTemplateId(e.target.value)}
-              className="w-full rounded-[var(--radius-md)] border border-[var(--ds-border)] bg-[var(--ds-surface)] py-2.5 pl-4 pr-4 text-sm text-[var(--ds-text)] outline-none transition-[border-color,box-shadow] duration-150 focus:border-[var(--ds-accent)] focus:ring-2 focus:ring-[var(--ds-accent)]/15"
-            >
-              <option value="">— Choisir —</option>
-              {documentTemplates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-xs text-[var(--ds-text-subtle)]">
-              Appliqué aux séquences d'accompagnement périodiques (tous les 4 mois) des alternants
-              de cette session. Gérable depuis Réglages.
-            </p>
-          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <InputField
               id="session-debut"
@@ -167,6 +185,81 @@ export default function SessionFormModal({ initial, onClose, onSaved }: SessionF
               onChange={(e) => setDateFin(e.target.value)}
             />
           </div>
+          <label className="flex items-center gap-2 text-sm text-[var(--ds-text)]">
+            <input
+              type="checkbox"
+              checked={subjectValidation}
+              onChange={(e) => setSubjectValidation(e.target.checked)}
+            />
+            Validation du sujet et de la description du stage
+          </label>
+          <InputField
+            id="session-duree-generale"
+            label="Durée des enseignements généraux (contrat de professionnalisation)"
+            value={generalEducationDuration}
+            onChange={(e) => setGeneralEducationDuration(e.target.value)}
+            hint="Obligatoire si la formation propose le contrat de professionnalisation."
+          />
+
+          <details className="rounded-xl border border-[var(--ds-border)] px-4 py-3">
+            <summary className="cursor-pointer text-sm font-semibold text-[var(--ds-text)]">
+              Surcharger la formation (optionnel)
+            </summary>
+            <div className="mt-4 space-y-5">
+              <p className="text-xs text-[var(--ds-text-subtle)]">
+                Les champs laissés vides sont repris de la formation par Filiz.
+              </p>
+              <PersonFields
+                prefix="session-head"
+                title="Responsable pédagogique"
+                value={headTeacher}
+                onChange={setHeadTeacher}
+              />
+              <PersonFields
+                prefix="session-ref"
+                title="Professeur référent"
+                value={referentTeacher}
+                onChange={setReferentTeacher}
+              />
+              <fieldset className="space-y-3">
+                <legend className="mb-2 text-[13px] font-semibold text-[var(--ds-text-muted)]">
+                  Lieu de formation
+                </legend>
+                <InputField
+                  id="session-street"
+                  label="Rue"
+                  value={address.street}
+                  onChange={(e) => setAddress({ ...address, street: e.target.value })}
+                />
+                <InputField
+                  id="session-complement"
+                  label="Complément"
+                  value={address.complement}
+                  onChange={(e) => setAddress({ ...address, complement: e.target.value })}
+                />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <InputField
+                    id="session-postcode"
+                    label="Code postal"
+                    value={address.postcode}
+                    onChange={(e) => setAddress({ ...address, postcode: e.target.value })}
+                  />
+                  <InputField
+                    id="session-city"
+                    label="Ville"
+                    value={address.city}
+                    onChange={(e) => setAddress({ ...address, city: e.target.value })}
+                  />
+                  <InputField
+                    id="session-country"
+                    label="Pays"
+                    value={address.country}
+                    onChange={(e) => setAddress({ ...address, country: e.target.value })}
+                  />
+                </div>
+              </fieldset>
+            </div>
+          </details>
 
           {error && (
             <p className="rounded-xl border border-[var(--ds-danger)]/30 bg-[var(--ds-danger-bg)] px-4 py-3 text-sm text-[var(--ds-danger)]">
@@ -180,7 +273,7 @@ export default function SessionFormModal({ initial, onClose, onSaved }: SessionF
             Annuler
           </Button>
           <Button variant="primary" onClick={handleSubmit} isLoading={loading} loadingLabel="Enregistrement">
-            {isEdit ? 'Enregistrer' : 'Créer la session'}
+            Créer la promotion
           </Button>
         </div>
       </div>

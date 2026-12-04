@@ -1,10 +1,11 @@
 import { useSectors } from '@/hooks/useSectors'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
-import { IconAlert, IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconCopy, IconEdit, IconLink, IconLoader, IconMail, IconMapPin, IconPlus, IconRepeat, IconSearch, IconSettings, IconShare, IconTrash, IconUser, IconUserCheck, IconUserRemove, IconUsers, IconVideo } from '@/components/ui/icons'
+import { IconAlert, IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconCopy, IconEdit, IconLink, IconLoader, IconLock, IconMail, IconMapPin, IconPlus, IconRepeat, IconSearch, IconSettings, IconShare, IconTrash, IconUser, IconUserCheck, IconUserRemove, IconUsers, IconVideo } from '@/components/ui/icons'
 import {
   fetchMyBookingSettings, updateMyBookingSettings, bookingPublicUrl,
-  type BookingSettings, type WorkingHours,
+  fetchDayBlocks, createDayBlock, releaseDayBlockGroup, deleteDayBlockGroup,
+  type BookingSettings, type WorkingHours, type DayBlock, type DayBlockScope,
 } from '@/api/booking'
 import { useAuthStore } from '@/store/authStore'
 import { apiFetch } from '@/api/httpClient'
@@ -18,20 +19,25 @@ import { useNavigate } from 'react-router-dom'
 import CandidateQuickCreateModal from '@/components/rh/CandidateQuickCreateModal'
 import {
   fetchCalendarEvents, fetchCalendarUsers, createCalendarEvent, updateCalendarEvent, deleteCalendarEvent,
-  setEventAttendance,
+  setEventAttendance, reportCalendarEvent,
   CalendarNotConnectedError, calendarHex,
   type CalendarEvent, type CalendarEventInput, type CalendarUser, type Attendance,
 } from '@/api/calendar'
 import SegmentedControl from '@/components/ui/SegmentedControl'
+import ChipGroup from '@/components/ui/ChipGroup'
+import MultiSelectField from '@/components/ui/MultiSelectField'
 
 type View = 'month' | 'week'
 /** Event enrichi de son propriétaire (pour vue multi-agendas). */
 type OwnedEvent = CalendarEvent & { ownerId: number }
 
+/** Gris des créneaux occupés par l'entretien d'un RH du même secteur (#1241). */
+const OCCUPATION_HEX = '#6B7280'
+
 /** Couleur des cases déterminée uniquement par le statut : rouge = pas venu, vert = venu,
- * violet = reporté, noir = décliné, bleu = défaut. */
+ * violet = reporté, noir = décliné, bleu = défaut ; gris = créneau bloqué par un collègue. */
 function displayHex(e: OwnedEvent): string {
-  return calendarHex(e.attendance)
+  return e.isOccupation ? OCCUPATION_HEX : calendarHex(e.attendance)
 }
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
@@ -45,6 +51,25 @@ const HOURS = Array.from({ length: 24 }, (_, h) => h)
 /** Nom candidat déduit du titre de l'entretien (retire un préfixe « Entretien »). */
 function candidateNameFromSummary(summary: string): string {
   return (summary ?? '').replace(/^\s*entretien\s*[-:–—]?\s*/i, '').trim()
+}
+
+/** Nom complet de l'invité (« Prénom Nom »), vide si aucun des deux champs n'est renseigné. */
+function attendeeFullName(e: { attendeeFirstName?: string; attendeeLastName?: string }): string {
+  return [e.attendeeFirstName, e.attendeeLastName].filter(Boolean).join(' ')
+}
+
+/** Minuscule + accents retirés : « Zoé » et « zoe » se correspondent. */
+function foldQuery(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+
+/** Correspondance recherche : email, prénom, nom ou nom complet de l'invité.
+ * Les créneaux sans nom (antérieurs à l'ajout des champs) restent trouvables par email. */
+function matchesAttendeeQuery(e: CalendarEvent, query: string): boolean {
+  const q = foldQuery(query)
+  if (!q) return false
+  const values = [e.attendeeEmail, e.attendeeFirstName, e.attendeeLastName, attendeeFullName(e)]
+  return values.some((value) => foldQuery(value ?? '').includes(q))
 }
 
 /** Lundi = 0 … Dimanche = 6 */
@@ -110,6 +135,50 @@ function toTimeInput(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** « Lundi 12 novembre 2026 » à partir d'une date locale `YYYY-MM-DD`. */
+function formatBlockDay(day: string): string {
+  const label = new Date(`${day}T12:00:00`).toLocaleDateString('fr-FR', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  })
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}
+
+/** « Du lundi 12 au vendredi 23 novembre 2026 · 12 jours », ou le jour seul. */
+function formatBlockPeriod(from: string, to: string): string {
+  if (from === to) return formatBlockDay(from)
+  const days = Math.round((Date.parse(`${to}T12:00:00`) - Date.parse(`${from}T12:00:00`)) / 86_400_000) + 1
+  const format = (day: string, withYear: boolean) =>
+    new Date(`${day}T12:00:00`).toLocaleDateString('fr-FR', {
+      weekday: 'long', day: 'numeric', month: 'long', ...(withYear ? { year: 'numeric' } : {}),
+    })
+  const sameYear = from.slice(0, 4) === to.slice(0, 4)
+  return `Du ${format(from, !sameYear)} au ${format(to, true)} · ${days} jour${days > 1 ? 's' : ''}`
+}
+
+/** Le jour est-il bloqué pour moi ? (blocage qui s'applique à moi, non dérogé) */
+function blocksMe(blocks: DayBlock[]): boolean {
+  return blocks.some((b) => b.appliesToMe && (b.scope === 'SELF' || !b.releasedForMe))
+}
+
+/** Libellé court de la portée d'un blocage (infobulles, liste des périodes). */
+function blockScopeLabel(scope: DayBlockScope, targetLabels: string[], targetCount = targetLabels.length): string {
+  if (scope === 'SELF') return 'Moi'
+  if (scope === 'ALL') return 'Tout le monde'
+  if (scope === 'SECTOR') return targetLabels.length > 0 ? `Secteur ${targetLabels.join(', ')}` : 'Mon secteur'
+  if (targetLabels.length === 1) return targetLabels[0]
+  return `${targetCount} personne${targetCount > 1 ? 's' : ''}`
+}
+
+/** Infobulle listant les blocages d'un jour (portée, motif, auteur). */
+function blocksTitle(blocks: DayBlock[]): string {
+  return blocks
+    .map((b) => {
+      const status = b.appliesToMe ? (b.releasedForMe ? ' (disponible pour moi)' : '') : ' (ne vous concerne pas)'
+      return `${blockScopeLabel(b.scope, b.targetLabels, b.targetCount)} — ${b.reason}${status}${b.createdByName ? ` · ${b.createdByName}` : ''}`
+    })
+    .join('\n')
+}
+
 /** Layout des events d'un jour en colonnes pour gérer les chevauchements. */
 interface PositionedEvent { event: OwnedEvent; col: number; cols: number }
 function layoutDay(events: OwnedEvent[]): PositionedEvent[] {
@@ -162,12 +231,16 @@ export default function Calendrier() {
   const [detail, setDetail] = useState<OwnedEvent | null>(null)
   const [editing, setEditing] = useState<{ event?: CalendarEvent; ownerId?: number; start?: Date; end?: Date } | null>(null)
   const [showBooking, setShowBooking] = useState(false)
+  // Blocage de dates de l'agenda (pour soi ou pour tout le monde).
+  const [showBlocks, setShowBlocks] = useState(false)
+  const [blocks, setBlocks] = useState<DayBlock[]>([])
+  const [blocksVersion, setBlocksVersion] = useState(0)
   // Candidat à créer depuis un entretien marqué « arrivé » (pré-rempli puis redirige vers sa fiche).
   const [createFromEvent, setCreateFromEvent] = useState<CalendarEvent | null>(null)
   const navigate = useNavigate()
 
-  // Recherche par email invité : highlight + quick-select.
-  const [emailQuery, setEmailQuery] = useState('')
+  // Recherche par invité (email, nom, prénom) : highlight + quick-select.
+  const [attendeeQuery, setAttendeeQuery] = useState('')
   const [showMatches, setShowMatches] = useState(false)
   const searchRef = useRef<HTMLDivElement>(null)
   type SearchScope = 'week' | 'month' | 'year'
@@ -249,7 +322,17 @@ export default function Calendrier() {
       )
       // Cumule les échecs (un rechargement sans erreur ne masque pas la bannière : fermeture via la croix).
       setUnavailableIds((prev) => (failed.length ? Array.from(new Set([...prev, ...failed])) : prev))
-      setEvents(perUser.flat())
+      // Un créneau occupé par un entretien du secteur est renvoyé par l'agenda de
+      // chaque RH concerné : on ne le garde qu'une fois (id `occupation-<n>` stable).
+      const seenOccupations = new Set<string>()
+      setEvents(
+        perUser.flat().filter((e) => {
+          if (!e.isOccupation) return true
+          if (seenOccupations.has(e.id)) return false
+          seenOccupations.add(e.id)
+          return true
+        }),
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur inconnue')
     } finally {
@@ -258,6 +341,26 @@ export default function Calendrier() {
   }, [range.min, range.max, visibleKey, selfId])
 
   useEffect(() => { void load() }, [load])
+
+  // Blocages de dates sur la plage affichée (les miens + ceux « pour tout le monde »).
+  const blocksFrom = toDateInput(range.min)
+  const blocksTo = toDateInput(range.max)
+  useEffect(() => {
+    let cancelled = false
+    fetchDayBlocks(blocksFrom, blocksTo)
+      .then((list) => { if (!cancelled) setBlocks(list) })
+      .catch(() => { if (!cancelled) setBlocks([]) })
+    return () => { cancelled = true }
+  }, [blocksFrom, blocksTo, blocksVersion])
+
+  const blocksByDay = useMemo(() => {
+    const map = new Map<string, DayBlock[]>()
+    for (const b of blocks) {
+      const list = map.get(b.day)
+      if (list) list.push(b); else map.set(b.day, [b])
+    }
+    return map
+  }, [blocks])
 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, OwnedEvent[]>()
@@ -301,7 +404,7 @@ export default function Calendrier() {
     return { min: start, max: end }
   }, [cursor, searchScope])
 
-  const normalizedQuery = emailQuery.trim().toLowerCase()
+  const normalizedQuery = attendeeQuery.trim().toLowerCase()
 
   // Recherche étendue : fetch sur la portée configurée (week/month/year) dès qu'une requête est saisie.
   useEffect(() => {
@@ -337,7 +440,7 @@ export default function Calendrier() {
     if (!normalizedQuery) return []
     const source = searchFetched ? searchEvents : events
     return [...source]
-      .filter((e) => (e.attendeeEmail ?? '').toLowerCase().includes(normalizedQuery))
+      .filter((e) => matchesAttendeeQuery(e, normalizedQuery))
       .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime())
   }, [events, searchEvents, searchFetched, normalizedQuery])
   // Highlight only entries currently visible in the calendar grid.
@@ -397,6 +500,9 @@ export default function Calendrier() {
               <IconChevronRight width={18} height={18} />
             </button>
           </div>
+          <button onClick={() => setShowBlocks(true)} className="flex items-center gap-1.5 rounded-[10px] border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 py-2 text-[13px] font-bold text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-surface-sunken)]">
+            <IconLock width={16} height={16} /> Bloquer des dates
+          </button>
           <button onClick={() => setShowBooking(true)} className="flex items-center gap-1.5 rounded-[10px] border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 py-2 text-[13px] font-bold text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-surface-sunken)]">
             <IconShare width={16} height={16} /> Partager mon agenda
           </button>
@@ -437,21 +543,21 @@ export default function Calendrier() {
               </button>
             </div>
           )}
-          {/* Recherche par email invité */}
+          {/* Recherche par invité : email, nom ou prénom */}
           <div ref={searchRef} className="relative w-full max-w-sm self-start">
             <div className="flex items-center gap-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2 py-2 focus-within:border-purple">
               <IconSearch width={16} height={16} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
               <input
-                value={emailQuery}
-                onChange={(e) => { setEmailQuery(e.target.value); setShowMatches(true) }}
+                value={attendeeQuery}
+                onChange={(e) => { setAttendeeQuery(e.target.value); setShowMatches(true) }}
                 onFocus={() => { if (normalizedQuery) setShowMatches(true) }}
-                placeholder="Rechercher par email invité…"
+                placeholder="Rechercher par nom ou email invité…"
                 className="w-full bg-transparent text-[13px] outline-none placeholder:text-[var(--ds-text-subtle)]"
-                aria-label="Rechercher par email"
+                aria-label="Rechercher un invité par nom ou email"
               />
-              {emailQuery && (
+              {attendeeQuery && (
                 <button
-                  onClick={() => { setEmailQuery(''); setShowMatches(false) }}
+                  onClick={() => { setAttendeeQuery(''); setShowMatches(false) }}
                   className="rounded p-0.5 text-[var(--ds-text-subtle)] hover:text-[var(--ds-text-muted)]"
                   aria-label="Effacer la recherche"
                 >
@@ -507,6 +613,8 @@ export default function Calendrier() {
                     const start = new Date(e.start)
                     const owner = users.find((u) => u.id === e.ownerId)
                     const ownerLabel = owner ? `${owner.firstName} ${owner.lastName}`.trim() : `Agenda #${e.ownerId}`
+                    // Nom et/ou email de l'invité : les créneaux historiques n'ont qu'un email.
+                    const attendeeLabel = [attendeeFullName(e) || undefined, e.attendeeEmail].filter(Boolean).join(' · ')
                     return (
                       <button
                         key={`${e.ownerId}-${e.id}`}
@@ -515,7 +623,7 @@ export default function Calendrier() {
                       >
                         <span className="truncate text-[13px] font-semibold text-[var(--ds-text)]">{e.summary}</span>
                         <span className="truncate text-[12px] text-[var(--ds-text-subtle)]">
-                          {e.attendeeEmail} • {start.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })} {formatTime(e.start)} – {formatTime(e.end)}
+                          {attendeeLabel}{attendeeLabel ? ' • ' : ''}{start.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })} {formatTime(e.start)} – {formatTime(e.end)}
                         </span>
                         <span className="text-[11px] text-[var(--ds-text-subtle)]">{ownerLabel}</span>
                       </button>
@@ -534,14 +642,16 @@ export default function Calendrier() {
               </div>
             )}
             {view === 'month'
-              ? <MonthView cells={range.cells} cursorMonth={cursor.getMonth()} today={today} eventsByDay={eventsByDay} onEvent={setDetail} highlightedIds={matchedIds} />
-              : <WeekView days={range.cells} today={today} eventsByDay={eventsByDay} onEvent={setDetail} onSlot={openCreate} highlightedIds={matchedIds} />}
+              ? <MonthView cells={range.cells} cursorMonth={cursor.getMonth()} today={today} eventsByDay={eventsByDay} onEvent={setDetail} highlightedIds={matchedIds} blocksByDay={blocksByDay} />
+              : <WeekView days={range.cells} today={today} eventsByDay={eventsByDay} onEvent={setDetail} onSlot={openCreate} highlightedIds={matchedIds} blocksByDay={blocksByDay} />}
           </div>
           </div>
         </div>
       )}
 
-      {detail && (
+      {detail && (detail.isOccupation ? (
+        <OccupationModal event={detail} onClose={() => setDetail(null)} />
+      ) : (
         <EventModal
           event={detail}
           isOwn={detail.ownerId === selfId}
@@ -551,11 +661,12 @@ export default function Calendrier() {
           onAttendance={(e) => { setDetail((d) => (d ? { ...d, ...e } : d)); void load() }}
           onArrived={(e) => { setDetail(null); setCreateFromEvent(e) }}
         />
-      )}
+      ))}
       {createFromEvent && (
         <CandidateQuickCreateModal
           prefill={{
-            fullName: candidateNameFromSummary(createFromEvent.summary),
+            // Nom saisi sur le créneau s'il existe, sinon déduit du titre (créneaux historiques).
+            fullName: attendeeFullName(createFromEvent) || candidateNameFromSummary(createFromEvent.summary),
             email: createFromEvent.attendeeEmail ?? '',
           }}
           onClose={() => setCreateFromEvent(null)}
@@ -576,6 +687,13 @@ export default function Calendrier() {
         />
       )}
       {showBooking && <BookingSettingsModal onClose={() => setShowBooking(false)} />}
+      {showBlocks && (
+        <DayBlocksModal
+          users={users}
+          onClose={() => setShowBlocks(false)}
+          onChanged={() => setBlocksVersion((v) => v + 1)}
+        />
+      )}
     </div>
   )
 }
@@ -735,7 +853,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
               </select>
               <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
                 Modèles gérés dans « Modèles de mail ». Variables disponibles :{' '}
-                <code>{'{{nom}}'}</code> <code>{'{{date}}'}</code> <code>{'{{jour}}'}</code>{' '}
+                <code>{'{{nom}}'}</code> <code>{'{{prenom}}'}</code> <code>{'{{telephone}}'}</code> <code>{'{{date}}'}</code> <code>{'{{jour}}'}</code>{' '}
                 <code>{'{{date_longue}}'}</code> <code>{'{{date_courte}}'}</code> <code>{'{{heure}}'}</code>{' '}
                 <code>{'{{lieu}}'}</code> <code>{'{{titre}}'}</code> <code>{'{{duree}}'}</code> <code>{'{{hote}}'}</code>.
               </p>
@@ -799,6 +917,9 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
                   )
                 })}
               </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
+                Les dates bloquées via « Bloquer des dates » ne sont jamais proposées, même si le jour est ouvert ci-dessus.
+              </p>
             </div>
 
             {err && <p className="text-[12px] text-[var(--ds-danger)]">{err}</p>}
@@ -816,6 +937,321 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
 }
 
 const inputCls = 'w-full rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple'
+
+/** Une période bloquée : les jours d'une même saisie, vus comme une seule entrée. */
+interface BlockGroup {
+  key: string
+  from: string
+  to: string
+  days: number
+  releasedDays: number
+  scope: DayBlockScope
+  reason: string
+  targetLabels: string[]
+  targetCount: number
+  appliesToMe: boolean
+  createdByName: string | null
+}
+
+/** Regroupe les jours bloqués par période (`groupKey`) : « Congés du 12 au 23 » = 1 entrée. */
+function groupDayBlocks(blocks: DayBlock[]): BlockGroup[] {
+  const map = new Map<string, BlockGroup>()
+  for (const b of blocks) {
+    const group = map.get(b.groupKey)
+    if (!group) {
+      map.set(b.groupKey, {
+        key: b.groupKey,
+        from: b.day,
+        to: b.day,
+        days: 1,
+        releasedDays: b.releasedForMe ? 1 : 0,
+        scope: b.scope,
+        reason: b.reason,
+        targetLabels: b.targetLabels,
+        targetCount: b.targetCount,
+        appliesToMe: b.appliesToMe,
+        createdByName: b.createdByName,
+      })
+      continue
+    }
+    if (b.day < group.from) group.from = b.day
+    if (b.day > group.to) group.to = b.day
+    group.days += 1
+    if (b.releasedForMe) group.releasedDays += 1
+  }
+  return [...map.values()].sort((a, b) => a.from.localeCompare(b.from) || a.key.localeCompare(b.key))
+}
+
+/**
+ * Blocage de dates : la période n'est plus proposée sur la page de réservation,
+ * quelles que soient les disponibilités hebdomadaires.
+ * - « Moi » : seul mon agenda partagé est bloqué.
+ * - « Mon secteur » : tous les RH de mes secteurs.
+ * - « Tout le monde » : tous les RH.
+ * - « + » : sélection manuelle de personnes.
+ * Un blocage collectif peut être annulé « pour moi » (dérogation personnelle,
+ * re-bloquable) ou « pour tout le monde ».
+ */
+function DayBlocksModal({ onClose, onChanged, users }: {
+  onClose: () => void
+  onChanged: () => void
+  users: CalendarUser[]
+}) {
+  const [blocks, setBlocks] = useState<DayBlock[] | null>(null)
+  const [from, setFrom] = useState(() => toDateInput(new Date()))
+  const [to, setTo] = useState(() => toDateInput(new Date()))
+  const [scope, setScope] = useState<DayBlockScope>('SELF')
+  // Blocage sectoriel : sous-ensemble de mes secteurs (vide = tous les miens).
+  const [sectors, setSectors] = useState<string[]>([])
+  // Blocage nominatif : personnes cochées manuellement.
+  const [peopleIds, setPeopleIds] = useState<number[]>([])
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  // Blocage collectif dont on est en train de choisir la portée d'annulation.
+  const [releasing, setReleasing] = useState<string | null>(null)
+
+  const mySectors = users.find((u) => u.isSelf)?.sectors ?? []
+  const selectableUsers = users.filter((u) => !u.isSelf)
+  const userLabel = (id: string) => {
+    const user = users.find((u) => u.id === Number(id))
+    return user ? `${user.firstName} ${user.lastName}` : id
+  }
+
+  useEffect(() => {
+    fetchDayBlocks()
+      .then(setBlocks)
+      .catch((e) => { setErr(e instanceof Error ? e.message : 'Erreur'); setBlocks([]) })
+  }, [])
+
+  const apply = (list: DayBlock[]) => { setBlocks(list); onChanged() }
+
+  const run = async (fn: () => Promise<DayBlock[]>) => {
+    setBusy(true); setErr(null)
+    try { apply(await fn()); setReleasing(null) }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Erreur') }
+    finally { setBusy(false) }
+  }
+
+  const submit = async () => {
+    if (!reason.trim()) { setErr('Motif requis'); return }
+    if (to < from) { setErr('La date de fin doit suivre la date de début'); return }
+    if (scope === 'USERS' && peopleIds.length === 0) { setErr('Choisissez au moins une personne'); return }
+    setBusy(true); setErr(null)
+    try {
+      apply(await createDayBlock({
+        from,
+        to,
+        scope,
+        reason: reason.trim(),
+        ...(scope === 'SECTOR' ? { sectors: sectors.length > 0 ? sectors : mySectors } : {}),
+        ...(scope === 'USERS' ? { userIds: peopleIds } : {}),
+      }))
+      setReason('')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Erreur')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const groups = groupDayBlocks(blocks ?? [])
+  const smallBtn = 'rounded-lg border border-[var(--ds-border)] px-2.5 py-1.5 text-[12px] font-bold text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-surface-sunken)] disabled:opacity-60'
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-[var(--ds-surface)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="flex items-center gap-2 text-[17px] font-extrabold text-[var(--ds-text)]">
+            <IconLock width={18} height={18} className="text-purple" /> Bloquer des dates
+          </h2>
+          <button onClick={onClose} className="rounded-lg p-1 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)]" aria-label="Fermer">
+            <IconClose width={18} height={18} />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          {/* Nouveau blocage */}
+          <div className="rounded-xl border border-[var(--ds-border)] p-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Du">
+                <input
+                  type="date"
+                  value={from}
+                  max={to}
+                  onChange={(e) => setFrom(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Au">
+                <input
+                  type="date"
+                  value={to}
+                  min={from}
+                  onChange={(e) => setTo(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+            <div className="mt-3">
+              <p className="mb-1 text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">Pour qui</p>
+              <SegmentedControl
+                label="Portée du blocage"
+                tone="purple"
+                size="sm"
+                value={scope}
+                onChange={(value) => {
+                  setScope(value)
+                  if (value !== 'USERS') setPeopleIds([])
+                }}
+                options={[
+                  { value: 'SELF' as DayBlockScope, label: 'Moi' },
+                  ...(mySectors.length > 0 ? [{ value: 'SECTOR' as DayBlockScope, label: 'Mon secteur' }] : []),
+                  { value: 'ALL' as DayBlockScope, label: 'Tout le monde' },
+                  { value: 'USERS' as DayBlockScope, label: <>+<span className="sr-only"> Choisir des personnes</span></> },
+                ]}
+              />
+              {/* Plusieurs secteurs : on choisit lesquels (vide = tous les miens). */}
+              {scope === 'SECTOR' && mySectors.length > 1 && (
+                <div className="mt-2">
+                  <ChipGroup
+                    label="Secteurs bloqués"
+                    allLabel="Tous mes secteurs"
+                    tone="purple"
+                    selected={sectors}
+                    onSelectAll={() => setSectors([])}
+                    onToggle={(sector) => setSectors((prev) => (prev.includes(sector) ? prev.filter((s) => s !== sector) : [...prev, sector]))}
+                    options={mySectors.map((sector) => ({ value: sector, label: sector }))}
+                  />
+                </div>
+              )}
+              {/* Sélection manuelle : mêmes personnes que la liste des agendas. */}
+              {scope === 'USERS' && (
+                <div className="mt-2">
+                  {selectableUsers.length === 0 ? (
+                    <p className="text-[12px] text-[var(--ds-text-subtle)]">Aucune personne à sélectionner pour le moment.</p>
+                  ) : (
+                    <MultiSelectField
+                      id="block-people"
+                      label="Personnes"
+                      options={selectableUsers.map((u) => String(u.id))}
+                      value={peopleIds.map(String)}
+                      onChange={(values) => setPeopleIds(values.map(Number))}
+                      placeholder="Choisir des personnes…"
+                      getOptionLabel={userLabel}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+            <Field label="Motif" className="mt-3">
+              <input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                maxLength={255}
+                placeholder="Congés, séminaire, jour férié…"
+                className={inputCls}
+              />
+            </Field>
+            <p className="mt-2 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
+              « Moi » ne bloque que votre agenda partagé ; « Mon secteur » et « Tout le monde » s'appliquent à
+              plusieurs RH. Une date bloquée n'est jamais proposée sur la page de réservation, quelles que soient
+              les disponibilités hebdomadaires.
+            </p>
+            {err && <p className="mt-2 text-[12px] text-[var(--ds-danger)]">{err}</p>}
+            <div className="mt-3 flex justify-end">
+              <button
+                onClick={submit}
+                disabled={busy || !reason.trim()}
+                className="flex items-center gap-1.5 rounded-lg bg-purple px-4 py-2 text-[13px] font-bold text-white transition-colors hover:bg-purple-dark disabled:opacity-60"
+              >
+                {busy ? <IconLoader width={15} height={15} className="animate-spin" /> : <IconLock width={15} height={15} />}
+                {from === to ? 'Bloquer ce jour' : 'Bloquer la période'}
+              </button>
+            </div>
+          </div>
+
+          {/* Blocages existants, regroupés par période */}
+          <div>
+            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">Dates bloquées</p>
+            {blocks === null ? (
+              <div className="flex justify-center py-6"><IconLoader width={22} height={22} className="animate-spin text-purple" /></div>
+            ) : groups.length === 0 ? (
+              <p className="py-2 text-[12px] text-[var(--ds-text-subtle)]">Aucune date bloquée.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {groups.map((group) => {
+                  const collective = group.scope !== 'SELF'
+                  const released = group.releasedDays === group.days
+                  const partiallyReleased = group.releasedDays > 0 && !released
+                  // Blocage perso sur la période : « pour moi » n'aurait rien à rouvrir.
+                  const blockedForMe = (blocks ?? []).some(
+                    (x) => x.scope === 'SELF' && x.day >= group.from && x.day <= group.to,
+                  )
+                  const badge = blockScopeLabel(group.scope, group.targetLabels, group.targetCount)
+                  return (
+                    <li key={group.key} className="rounded-xl border border-[var(--ds-border)] px-3 py-2">
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13px] font-bold text-[var(--ds-text)]">{formatBlockPeriod(group.from, group.to)}</p>
+                          <p className="truncate text-[12px] text-[var(--ds-text-muted)]">{group.reason}</p>
+                          <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-[var(--ds-text-subtle)]">
+                            <span className={`rounded px-1.5 py-0.5 font-bold ${group.scope === 'ALL' ? 'bg-[var(--ds-warning-bg)] text-[var(--ds-warning)]' : 'bg-purple-light text-purple'}`}>
+                              {badge}
+                            </span>
+                            {released && (
+                              <span className="rounded bg-[var(--ds-success-bg)] px-1.5 py-0.5 font-bold text-[var(--ds-success)]">Disponible pour moi</span>
+                            )}
+                            {partiallyReleased && (
+                              <span className="rounded bg-[var(--ds-success-bg)] px-1.5 py-0.5 font-bold text-[var(--ds-success)]">
+                                Disponible {group.releasedDays}/{group.days} jours
+                              </span>
+                            )}
+                            {group.createdByName && <span>· {group.createdByName}</span>}
+                          </p>
+                        </div>
+                        <div className="flex-shrink-0">
+                          {collective ? (
+                            released ? (
+                              <button onClick={() => run(() => releaseDayBlockGroup(group.key))} disabled={busy} className={smallBtn}>
+                                Me re-bloquer
+                              </button>
+                            ) : (
+                              <button onClick={() => setReleasing(releasing === group.key ? null : group.key)} className={smallBtn}>
+                                Annuler…
+                              </button>
+                            )
+                          ) : (
+                            <button onClick={() => run(() => deleteDayBlockGroup(group.key))} disabled={busy} className={smallBtn}>
+                              Débloquer
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {collective && !released && releasing === group.key && (
+                        <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--ds-border)] pt-2">
+                          <span className="mr-auto text-[11px] font-semibold text-[var(--ds-text-subtle)]">Rendre disponible :</span>
+                          {!blockedForMe && group.appliesToMe && (
+                            <button onClick={() => run(() => releaseDayBlockGroup(group.key))} disabled={busy} className={smallBtn}>
+                              pour moi
+                            </button>
+                          )}
+                          <button onClick={() => run(() => deleteDayBlockGroup(group.key))} disabled={busy} className={`${smallBtn} border-[var(--ds-danger)]/40 text-[var(--ds-danger)]`}>
+                            pour tout le monde
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 const CUSTOM_LOCATION = '__custom'
 
@@ -898,9 +1334,10 @@ function Field({ label, className, children }: { label: string; className?: stri
   )
 }
 
-function MonthView({ cells, cursorMonth, today, eventsByDay, onEvent, highlightedIds }: {
+function MonthView({ cells, cursorMonth, today, eventsByDay, onEvent, highlightedIds, blocksByDay }: {
   cells: Date[]; cursorMonth: number; today: Date
   eventsByDay: Map<string, OwnedEvent[]>; onEvent: (e: OwnedEvent) => void; highlightedIds?: Set<string>
+  blocksByDay?: Map<string, DayBlock[]>
 }) {
   return (
     <>
@@ -914,11 +1351,24 @@ function MonthView({ cells, cursorMonth, today, eventsByDay, onEvent, highlighte
           const inMonth = day.getMonth() === cursorMonth
           const isToday = sameDay(day, today)
           const dayEvents = eventsByDay.get(day.toDateString()) ?? []
+          const dayBlocks = blocksByDay?.get(toDateInput(day)) ?? []
+          const isBlocked = blocksMe(dayBlocks)
           return (
-            <div key={day.toISOString()} className={`flex flex-col gap-1 overflow-hidden border-b border-r border-[var(--ds-border)] p-1.5 ${inMonth ? 'bg-[var(--ds-surface)]' : 'bg-[var(--ds-surface-sunken)]'}`}>
-              <span className={`mb-0.5 flex h-6 w-6 items-center justify-center rounded-full text-[12px] font-bold ${isToday ? 'bg-purple text-white' : inMonth ? 'text-[var(--ds-text-muted)]' : 'text-[var(--ds-text-subtle)]'}`}>
-                {day.getDate()}
-              </span>
+            <div
+              key={day.toISOString()}
+              title={dayBlocks.length ? blocksTitle(dayBlocks) : undefined}
+              className={`flex flex-col gap-1 overflow-hidden border-b border-r border-[var(--ds-border)] p-1.5 ${isBlocked ? 'bg-[var(--ds-danger-bg)]/40' : inMonth ? 'bg-[var(--ds-surface)]' : 'bg-[var(--ds-surface-sunken)]'}`}
+            >
+              <div className="mb-0.5 flex items-center gap-1">
+                <span className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${isToday ? 'bg-purple text-white' : inMonth ? 'text-[var(--ds-text-muted)]' : 'text-[var(--ds-text-subtle)]'}`}>
+                  {day.getDate()}
+                </span>
+                {isBlocked && (
+                  <span className="flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-[var(--ds-danger)]">
+                    <IconLock width={9} height={9} /> Bloqué
+                  </span>
+                )}
+              </div>
               <div className="flex flex-col gap-1 overflow-hidden">
                 {dayEvents.slice(0, 3).map((e) => {
                   const hex = displayHex(e)
@@ -943,9 +1393,10 @@ function MonthView({ cells, cursorMonth, today, eventsByDay, onEvent, highlighte
   )
 }
 
-function WeekView({ days, today, eventsByDay, onEvent, onSlot, highlightedIds }: {
+function WeekView({ days, today, eventsByDay, onEvent, onSlot, highlightedIds, blocksByDay }: {
   days: Date[]; today: Date; eventsByDay: Map<string, OwnedEvent[]>
   onEvent: (e: OwnedEvent) => void; onSlot: (start: Date) => void; highlightedIds?: Set<string>
+  blocksByDay?: Map<string, DayBlock[]>
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 7.5 * HOUR_PX }, [])
@@ -957,10 +1408,21 @@ function WeekView({ days, today, eventsByDay, onEvent, onSlot, highlightedIds }:
         <div />
         {days.map((d) => {
           const isToday = sameDay(d, today)
+          const dayBlocks = blocksByDay?.get(toDateInput(d)) ?? []
+          const isBlocked = blocksMe(dayBlocks)
           return (
-            <div key={d.toISOString()} className="border-l border-[var(--ds-border)] py-2 text-center">
+            <div
+              key={d.toISOString()}
+              title={dayBlocks.length ? blocksTitle(dayBlocks) : undefined}
+              className={`border-l border-[var(--ds-border)] py-2 text-center ${isBlocked ? 'bg-[var(--ds-danger-bg)]/40' : ''}`}
+            >
               <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">{WEEKDAYS[mondayIndex(d)]}</div>
               <div className={`mx-auto mt-0.5 flex h-7 w-7 items-center justify-center rounded-full text-[13px] font-bold ${isToday ? 'bg-purple text-white' : 'text-[var(--ds-text-muted)]'}`}>{d.getDate()}</div>
+              {isBlocked && (
+                <div className="mt-0.5 flex items-center justify-center gap-0.5 text-[9px] font-bold uppercase tracking-wide text-[var(--ds-danger)]">
+                  <IconLock width={9} height={9} /> Bloqué
+                </div>
+              )}
             </div>
           )
         })}
@@ -982,8 +1444,9 @@ function WeekView({ days, today, eventsByDay, onEvent, onSlot, highlightedIds }:
           {days.map((day) => {
             const dayEvents = (eventsByDay.get(day.toDateString()) ?? []).filter((e) => !e.allDay)
             const positioned = layoutDay(dayEvents)
+            const dayBlocked = blocksMe(blocksByDay?.get(toDateInput(day)) ?? [])
             return (
-              <div key={day.toISOString()} className="relative border-l border-[var(--ds-border)]" style={{ height: HOURS.length * HOUR_PX }}>
+              <div key={day.toISOString()} className={`relative border-l border-[var(--ds-border)] ${dayBlocked ? 'bg-[var(--ds-danger-bg)]/25' : ''}`} style={{ height: HOURS.length * HOUR_PX }}>
                 {/* Hour lines + click-to-create */}
                 {HOURS.map((h) => (
                   <div key={h} onClick={() => onSlot(new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, 0))}
@@ -999,9 +1462,13 @@ function WeekView({ days, today, eventsByDay, onEvent, onSlot, highlightedIds }:
                   const isHighlighted = highlightedIds?.has(event.id) ?? false
                   return (
                     <button key={event.id} onClick={(e) => { e.stopPropagation(); onEvent(event) }}
+                      title={event.isOccupation ? `Occupé${event.occupationOwnerName ? ` — ${event.occupationOwnerName}` : ''}` : undefined}
                       className={`absolute overflow-hidden rounded-md px-1.5 py-1 text-left transition-opacity hover:opacity-90 ${isHighlighted ? 'z-10 ring-2 ring-amber-400 ring-offset-0 shadow-md' : ''}`}
                       style={{ top, height, width, left, backgroundColor: isHighlighted ? `${hex}40` : `${hex}26`, borderLeft: `3px solid ${hex}`, ...(isHighlighted ? { boxShadow: '0 0 0 1px #f59e0b, 0 2px 6px rgba(0,0,0,0.12)' } : {}) }}>
-                      <div className="truncate text-[11px] font-bold" style={{ color: hex }}>{event.summary}</div>
+                      <div className="flex items-center gap-1 truncate text-[11px] font-bold" style={{ color: hex }}>
+                        {event.isOccupation && <IconLock width={10} height={10} className="flex-shrink-0" />}
+                        <span className="truncate">{event.summary}</span>
+                      </div>
                       {height > 30 && <div className="truncate text-[10px] font-medium text-[var(--ds-text-subtle)]">{formatTime(event.start)} – {formatTime(event.end)}</div>}
                     </button>
                   )
@@ -1147,6 +1614,43 @@ function ConnectPrompt({ onConnect, isConnecting, onDone }: { onConnect: () => P
   )
 }
 
+/**
+ * Détail en lecture seule d'un créneau occupé par l'entretien d'un RH du même
+ * secteur (#1241) : l'agenda est bloqué pour ce créneau, rien n'est modifiable ici.
+ */
+function OccupationModal({ event, onClose }: { event: OwnedEvent; onClose: () => void }) {
+  const start = new Date(event.start)
+  const dateLabel = start.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
+  const timeLabel = `${formatTime(event.start)} – ${formatTime(event.end)}`
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="w-full max-w-md rounded-2xl bg-[var(--ds-surface)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-3 flex items-start gap-3">
+          <IconLock width={17} height={17} className="mt-1 flex-shrink-0 text-[var(--ds-text-subtle)]" />
+          <div className="flex-1">
+            <h2 className="text-[17px] font-extrabold leading-snug text-[var(--ds-text)]">{event.summary}</h2>
+            <p className="text-[12px] text-[var(--ds-text-subtle)]">
+              Créneau occupé : les RH de votre secteur sont bloqués sur ce créneau.
+            </p>
+          </div>
+        </div>
+        <div className="space-y-2 text-[13px] text-[var(--ds-text-muted)]">
+          {event.occupationOwnerName && (
+            <p className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[12px] font-bold" style={{ backgroundColor: `${OCCUPATION_HEX}22`, color: OCCUPATION_HEX }}>
+              <IconUser width={12} height={12} /> {event.occupationOwnerName}
+            </p>
+          )}
+          <p className="font-semibold capitalize text-[var(--ds-text)]">{dateLabel}</p>
+          <p>{timeLabel}</p>
+        </div>
+        <div className="mt-5 flex justify-end">
+          <button onClick={onClose} className="rounded-lg px-3 py-2 text-[13px] font-bold text-[var(--ds-text-subtle)] hover:text-[var(--ds-text-muted)]">Fermer</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, onArrived }: {
   event: OwnedEvent; isOwn: boolean; ownerName?: string
   onClose: () => void; onEdit: () => void; onAttendance: (e: CalendarEvent) => void
@@ -1159,15 +1663,42 @@ function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, on
 
   const [savingAtt, setSavingAtt] = useState<Attendance | null>(null)
   const [attErr, setAttErr] = useState<string | null>(null)
+  // Distingue « À reprogrammer » (date à définir) de « Déplacer et marquer reporté » dans les spinners.
+  const [savingPending, setSavingPending] = useState(false)
   const isPast = new Date(event.end).getTime() < Date.now()
+  // « Reporté » d'un entretien : on demande d'abord la nouvelle date/heure, puis on déplace le créneau.
+  const [rescheduling, setRescheduling] = useState(false)
+  const [newDate, setNewDate] = useState(() => toDateInput(new Date(event.start)))
+  const [newStart, setNewStart] = useState(() => toTimeInput(new Date(event.start)))
+  const [newEnd, setNewEnd] = useState(() => toTimeInput(new Date(event.end)))
 
-  const mark = async (status: Attendance) => {
+  const mark = async (status: Attendance): Promise<boolean> => {
     setSavingAtt(status); setAttErr(null)
     try {
       const updated = await setEventAttendance(event.id, status, event.ownerId)
       onAttendance(updated)
       // « Arrivé » (entretien uniquement) → création du candidat pré-rempli puis redirection vers sa fiche.
       if (status === 'arrived' && event.isInterview) onArrived(updated)
+      return true
+    } catch (e) {
+      setAttErr(e instanceof Error ? e.message : 'Erreur')
+      return false
+    } finally {
+      setSavingAtt(null)
+    }
+  }
+
+  const confirmReport = async () => {
+    setAttErr(null)
+    if (!newDate || !newStart || !newEnd) { setAttErr('Date et heures requises'); return }
+    const start = localToISO(newDate, newStart)
+    const end = localToISO(newDate, newEnd)
+    if (new Date(end) <= new Date(start)) { setAttErr('La fin doit suivre le début'); return }
+    setSavingAtt('postponed')
+    try {
+      const updated = await reportCalendarEvent(event.id, start, end, event.ownerId)
+      onAttendance(updated)
+      setRescheduling(false)
     } catch (e) {
       setAttErr(e instanceof Error ? e.message : 'Erreur')
     } finally {
@@ -1191,8 +1722,11 @@ function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, on
           <p className="font-semibold capitalize text-[var(--ds-text)]">{dateLabel}</p>
           <p>{timeLabel}</p>
           {event.location && <p className="flex items-center gap-2"><IconMapPin width={14} height={14} className="text-[var(--ds-text-subtle)]" /> {event.location}</p>}
-          {event.attendeeEmail && (
-            <p className="flex items-center gap-2"><IconMail width={14} height={14} className="text-[var(--ds-text-subtle)]" /> {event.attendeeEmail}</p>
+          {(event.attendeeEmail || attendeeFullName(event)) && (
+            <p className="flex items-center gap-2">
+              <IconMail width={14} height={14} className="text-[var(--ds-text-subtle)]" />
+              {[attendeeFullName(event) || undefined, event.attendeeEmail].filter(Boolean).join(' · ')}
+            </p>
           )}
           {event.description && (
             <div className="pt-1 text-[var(--ds-text-subtle)] [&_a]:font-semibold [&_a]:text-purple [&_a]:underline [&_a:hover]:text-purple-dark"
@@ -1212,7 +1746,9 @@ function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, on
               className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${event.attendance === 'noshow' ? 'border-danger bg-[var(--ds-danger-bg)] text-[var(--ds-danger)]' : 'border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:bg-[var(--ds-surface)]'}`}>
               {savingAtt === 'noshow' ? <IconLoader width={14} height={14} className="animate-spin" /> : <IconUserRemove width={14} height={14} />} Pas venu
             </button>
-            <button onClick={() => mark('postponed')} disabled={savingAtt !== null}
+            <button
+              onClick={() => (event.isInterview ? setRescheduling((v) => !v) : mark('postponed'))}
+              disabled={savingAtt !== null}
               style={event.attendance === 'postponed' ? { borderColor: '#60207E', backgroundColor: '#60207E14', color: '#60207E' } : undefined}
               className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-bold transition-colors disabled:opacity-60 ${event.attendance !== 'postponed' ? 'border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:bg-[var(--ds-surface)]' : ''}`}>
               {savingAtt === 'postponed' ? <IconLoader width={14} height={14} className="animate-spin" /> : <IconRepeat width={14} height={14} />} Reporté
@@ -1223,6 +1759,38 @@ function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, on
               {savingAtt === 'declined' ? <IconLoader width={14} height={14} className="animate-spin" /> : <IconClose width={14} height={14} />} Décliné
             </button>
           </div>
+          {/* Report d'un entretien : le créneau est réellement déplacé à la nouvelle date/heure choisie. */}
+          {rescheduling && event.isInterview && (
+            <div className="mt-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] p-3">
+              <p className="mb-2 text-[12px] font-semibold text-[var(--ds-text-muted)]">Nouvelle date et heure de l’entretien</p>
+              <div className="flex gap-2">
+                <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} disabled={savingAtt !== null}
+                  className="flex-1 rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
+                <input type="time" value={newStart} onChange={(e) => setNewStart(e.target.value)} disabled={savingAtt !== null}
+                  className="rounded-lg border border-[var(--ds-border)] px-2 py-2 text-[13px] outline-none focus:border-purple" />
+                <input type="time" value={newEnd} onChange={(e) => setNewEnd(e.target.value)} disabled={savingAtt !== null}
+                  className="rounded-lg border border-[var(--ds-border)] px-2 py-2 text-[13px] outline-none focus:border-purple" />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                {/* Date pas encore fixée : on marque reporté sans déplacer le créneau (à reprogrammer plus tard). */}
+                <button onClick={async () => {
+                  setSavingPending(true)
+                  if (await mark('postponed')) setRescheduling(false)
+                  setSavingPending(false)
+                }} disabled={savingAtt !== null}
+                  className="mr-auto flex items-center gap-1.5 rounded-lg border border-[var(--ds-border)] px-3 py-1.5 text-[12px] font-bold text-[var(--ds-text-muted)] hover:bg-[var(--ds-surface-sunken)] disabled:opacity-60">
+                  {savingPending && <IconLoader width={13} height={13} className="animate-spin" />} À reprogrammer
+                </button>
+                <button onClick={() => setRescheduling(false)} disabled={savingAtt !== null}
+                  className="rounded-lg px-3 py-1.5 text-[12px] font-bold text-[var(--ds-text-subtle)] hover:text-[var(--ds-text-muted)] disabled:opacity-60">Annuler</button>
+                <button onClick={confirmReport} disabled={savingAtt !== null}
+                  className="flex items-center gap-1.5 rounded-lg bg-purple px-3 py-1.5 text-[12px] font-bold text-white hover:bg-purple-dark disabled:opacity-60">
+                  {!savingPending && savingAtt === 'postponed' && <IconLoader width={13} height={13} className="animate-spin" />} Déplacer et marquer reporté
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] text-[var(--ds-text-subtle)]">Nouvelle date pas encore fixée ? Choisissez « À reprogrammer » : le créneau reste reporté en attendant.</p>
+            </div>
+          )}
           {event.isInterview && event.attendance === 'noshow' && (
             <p className="mt-2 text-[12px] text-[var(--ds-text-subtle)]">Un mail de proposition de rendez-vous a été envoyé.</p>
           )}
@@ -1275,6 +1843,9 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
   const [endTime, setEndTime] = useState(toTimeInput(initEnd))
   const [location, setLocation] = useState(event?.location ?? '')
   const [attendeeEmail, setAttendeeEmail] = useState(event?.attendeeEmail ?? '')
+  // Nom / prénom de l'invité : optionnels, servent à la recherche par nom dans le calendrier.
+  const [attendeeFirstName, setAttendeeFirstName] = useState(event?.attendeeFirstName ?? '')
+  const [attendeeLastName, setAttendeeLastName] = useState(event?.attendeeLastName ?? '')
   const [meetingLink, setMeetingLink] = useState(event?.meetingLink ?? '')
   const [description, setDescription] = useState(event?.description ?? '')
   // Type de créneau : pilote le flag "entretien" (compté KPI RH).
@@ -1361,6 +1932,8 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
       end: localToISO(date, endTime),
       location: location.trim() || undefined,
       attendeeEmail: email || undefined,
+      attendeeFirstName: attendeeFirstName.trim() || undefined,
+      attendeeLastName: attendeeLastName.trim() || undefined,
       meetingLink: link || undefined,
       description: description.trim() || undefined,
       isInterview,
@@ -1427,6 +2000,14 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
           </div>
 
           <LocationPicker value={location} onChange={setLocation} autoDefault={!isEdit} />
+
+          {/* Nom / prénom de l'invité : optionnels, utilisés par la recherche du calendrier. */}
+          <div className="flex gap-2">
+            <input type="text" value={attendeeFirstName} onChange={(e) => setAttendeeFirstName(e.target.value)} placeholder="Prénom de l'invité (optionnel)"
+              className="w-1/2 rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
+            <input type="text" value={attendeeLastName} onChange={(e) => setAttendeeLastName(e.target.value)} placeholder="Nom de l'invité (optionnel)"
+              className="w-1/2 rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
+          </div>
 
           <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
             <IconMail width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />

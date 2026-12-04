@@ -30,7 +30,7 @@ const inputClass =
   'w-full rounded-[10px] border border-[var(--ds-border)] bg-[var(--ds-surface)] px-4 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-subtle)] outline-none focus:border-blue transition-colors'
 
 export default function MailModal({ defaultTo = '', candidateName, scope = 'rh', mode = 'send', defaultTemplateId, defaultSubject, defaultBody, defaultAttachments, onCustomSend, sendLabel, successLabel, onClose, onSent }: MailModalProps) {
-  const { templates, signatureImage, load, resolveAttachment } = useMailTemplatesStore(scope)
+  const { templates, signatureImage, load, resolveAttachments } = useMailTemplatesStore(scope)
 
   useEffect(() => { load() }, [load])
 
@@ -55,12 +55,12 @@ export default function MailModal({ defaultTo = '', candidateName, scope = 'rh',
   const [error, setError] = useState<string | null>(null)
   const [sent, setSent] = useState(false)
 
-  // Récupère la PJ du modèle appliqué par défaut (contenu stocké/zippé sur Drive).
+  // Récupère les PJ du modèle appliqué par défaut (contenu stocké/zippé sur Drive).
   useEffect(() => {
-    if (!defaultAttachments && defaultTemplate?.attachment) {
-      resolveAttachment(defaultTemplate.id)
-        .then((att) => setAttachments((prev) => [...prev, att]))
-        .catch(() => setError('Échec du chargement de la pièce jointe du modèle.'))
+    if (!defaultAttachments && defaultTemplate?.attachments.length) {
+      resolveAttachments(defaultTemplate.id)
+        .then((atts) => setAttachments((prev) => [...prev, ...atts]))
+        .catch(() => setError('Échec du chargement des pièces jointes du modèle.'))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -71,12 +71,12 @@ export default function MailModal({ defaultTo = '', candidateName, scope = 'rh',
     if (!t) return
     setSubject(t.subject)
     setBody(`${t.body}${sigHtml}`)
-    if (t.attachment) {
+    if (t.attachments.length) {
       try {
-        const att = await resolveAttachment(t.id)
-        setAttachments((prev) => [...prev, att])
+        const atts = await resolveAttachments(t.id)
+        setAttachments((prev) => [...prev, ...atts])
       } catch {
-        setError('Échec du chargement de la pièce jointe du modèle.')
+        setError('Échec du chargement des pièces jointes du modèle.')
       }
     }
   }

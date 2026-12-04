@@ -75,7 +75,7 @@ describe('POST /api/relance/bulk — variables du modèle remplacées par candid
             subject,
             body,
             peda_level: null,
-            attachment: null,
+            attachments: [],
             created_at: new Date(),
             updated_at: new Date(),
         });

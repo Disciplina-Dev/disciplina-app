@@ -24,7 +24,7 @@ const docusealService = new DocuSealService();
 const gmailService = new GoogleGmailService();
 const mailTemplateService = new MailTemplateService();
 
-/** Slug front d'une fiche entreprise (`/commercial/portefeuille/<slug>`), miroir de toSlug côté front. */
+/** Slug front d'une fiche entreprise (`/commercial/portefeuille/<id>/<slug>`), miroir de toSlug côté front. */
 function companySlug(name: string): string {
     return name
         .toLowerCase()
@@ -254,7 +254,9 @@ async function processSignedAbOnce(submissionId: string): Promise<boolean> {
                                     message: `L'analyse du besoin pour ${companyName}${
                                         analysis.positions?.[0]?.title ? ` (${analysis.positions[0].title})` : ''
                                     } a été signée.`,
-                                    link: `/commercial/portefeuille/${companySlug(companyName)}`,
+                                    link: `/commercial/portefeuille/${
+                                        company?.id ?? analysis.companyInfos?.id
+                                    }/${companySlug(companyName)}`,
                                 }),
                             ),
                         );
@@ -280,6 +282,16 @@ async function processSignedAbOnce(submissionId: string): Promise<boolean> {
                     analysis.salerInfo?.id ?? undefined,
                 );
                 if (link) driveLinks.push(link);
+                // Mémorise le lien de la copie signée de l'AB (pas le mandat ni le
+                // catalogue) pour le bouton « Ouvrir l'AB dans le Drive ».
+                if (link && fname.startsWith('Analyse_Besoin_')) {
+                    await needsAnalysisRepo.update(analysis.id, { ab_drive_url: link }).catch((err) => {
+                        logger.warn(
+                            { err, analysisId: analysis.id },
+                            "[SignedAb] Impossible d'enregistrer le lien Drive de l'AB",
+                        );
+                    });
+                }
             }
 
             const safeCompanyName = safeName;

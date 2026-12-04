@@ -2,10 +2,11 @@ import { AlternantRepository } from '../repositories/mongo/AlternantRepository';
 import { AlternantSequenceRepository } from '../repositories/mongo/AlternantSequenceRepository';
 import { AlternantDocumentTemplateRepository } from '../repositories/mongo/AlternantDocumentTemplateRepository';
 import { RuptureRepository } from '../repositories/mongo/RuptureRepository';
-import { SessionRepository } from '../repositories/mongo/SessionRepository';
+import { FilizReferenceRepository } from '../repositories/mongo/FilizReferenceRepository';
 import { AppSettingsRepository } from '../repositories/mysql/AppSettingsRepository';
 import {
     Alternant,
+    AlternantArchiveReason,
     AlternantCompany,
     AlternantSequence,
     AlternantSequenceContacts,
@@ -94,14 +95,7 @@ export interface CreateAlternantInput {
     email?: string | null;
     phone?: string | null;
     candidateId?: string | null;
-    company: {
-        name?: string | null;
-        address?: string | null;
-        mentorName?: string | null;
-        mentorEmail?: string | null;
-        startDate: string;
-        endDate?: string | null;
-    };
+    company: CompanyInput;
     linkedAlternantIds?: string[];
 }
 
@@ -121,6 +115,10 @@ export interface CompanyInput {
     address?: string | null;
     mentorName?: string | null;
     mentorEmail?: string | null;
+    siret?: string | null;
+    opco?: string | null;
+    contactEmail?: string | null;
+    contactPhone?: string | null;
     startDate: string;
     endDate?: string | null;
 }
@@ -131,6 +129,10 @@ function toCompanySnake(input: CompanyInput): AlternantCompany {
         address: input.address?.trim() || null,
         mentor_name: input.mentorName?.trim() || null,
         mentor_email: input.mentorEmail?.trim() || null,
+        siret: input.siret?.trim() || null,
+        opco: input.opco?.trim() || null,
+        contact_email: input.contactEmail?.trim() || null,
+        contact_phone: input.contactPhone?.trim() || null,
         start_date: new Date(input.startDate),
         end_date: input.endDate ? new Date(input.endDate) : null,
     };
@@ -154,7 +156,7 @@ export class AlternantService {
     private sequences = new AlternantSequenceRepository();
     private documentTemplates = new AlternantDocumentTemplateRepository();
     private ruptures = new RuptureRepository();
-    private sessions = new SessionRepository();
+    private filizReference = new FilizReferenceRepository();
 
     async findAll(search?: string, includeArchived = false): Promise<Alternant[]> {
         return this.alternants.findAll(search, includeArchived);
@@ -196,6 +198,10 @@ export class AlternantService {
         return this.alternants.findBySessionId(sessionId, includeArchived);
     }
 
+    async findByFilizClassId(classId: string, includeArchived = false): Promise<Alternant[]> {
+        return this.alternants.findByFilizClassId(classId, includeArchived);
+    }
+
     async create(input: CreateAlternantInput): Promise<Alternant> {
         const firstName = requireNonBlank(input.firstName, 'Le prénom');
         const lastName = requireNonBlank(input.lastName, 'Le nom');
@@ -203,10 +209,10 @@ export class AlternantService {
         let sessionId: string | null = null;
         let session = input.session?.trim() ?? '';
         if (input.sessionId?.trim()) {
-            const linked = await this.sessions.findById(input.sessionId.trim());
+            const linked = await this.filizReference.findClassById(input.sessionId.trim());
             if (!linked) throw new Error('Session introuvable');
             sessionId = linked._id;
-            session = linked.nom;
+            session = linked.name;
         }
         session = requireNonBlank(session, 'La session');
         const startDate = requireValidDate(input.company?.startDate, "La date d'entrée en entreprise");
@@ -262,10 +268,10 @@ export class AlternantService {
             if (input.sessionId === null) {
                 patch.session_id = null;
             } else if (input.sessionId.trim()) {
-                const linked = await this.sessions.findById(input.sessionId.trim());
+                const linked = await this.filizReference.findClassById(input.sessionId.trim());
                 if (!linked) throw new Error('Session introuvable');
                 patch.session_id = linked._id;
-                patch.session = linked.nom;
+                patch.session = linked.name;
             }
         }
         if (input.session !== undefined && patch.session === undefined) {
@@ -356,16 +362,17 @@ export class AlternantService {
     }
 
     /**
-     * Archive un alternant et toutes ses SA (rupture « quitte la formation »).
-     * Les SA archivées n'alimentent plus le dashboard ni les compteurs.
+     * Archive un alternant et toutes ses SA, en conservant la raison
+     * (rupture « quitte la formation » ou fin de formation). Les SA archivées
+     * n'alimentent plus le dashboard ni les compteurs.
      */
-    async archive(id: string): Promise<Alternant | null> {
+    async archive(id: string, reason: AlternantArchiveReason = 'rupture'): Promise<Alternant | null> {
         const existing = await this.alternants.findById(id);
         if (!existing) return null;
         const now = new Date();
         await this.sequences.setArchivedByAlternantId(id, now);
-        const updated = await this.alternants.setArchived(id, now);
-        logger.info({ alternantId: id }, 'Alternant archivé');
+        const updated = await this.alternants.setArchived(id, now, reason);
+        logger.info({ alternantId: id, reason }, 'Alternant archivé');
         return updated;
     }
 
@@ -515,18 +522,13 @@ export class AlternantService {
 
         // Résolu systématiquement (même si un snapshot existe déjà) : sert de
         // base à "Réinitialiser au modèle vierge" côté front sans dupliquer
-        // cette logique de résolution J15/J10W/périodique-par-session.
+        // cette logique de résolution J15/J10W.
+        // Les SA périodiques n'ont plus de modèle : il était choisi sur la Session, et les
+        // sessions sont désormais des promotions Filiz en lecture seule (#1015/#1024). Elles
+        // démarrent donc sur un document vierge, jusqu'à ce qu'un autre rattachement soit décidé.
         const type = inferLegacyType(seq);
-        let resolvedTemplate: Awaited<ReturnType<AlternantDocumentTemplateRepository['findSystemTemplate']>> = null;
-        if (type === AlternantSequenceType.PERIODIQUE) {
-            const sessionId = alternant.session_id;
-            const session = sessionId ? await this.sessions.findById(sessionId) : null;
-            resolvedTemplate = session?.document_template_id
-                ? await this.documentTemplates.findById(session.document_template_id)
-                : null;
-        } else {
-            resolvedTemplate = await this.documentTemplates.findSystemTemplate(type);
-        }
+        const resolvedTemplate =
+            type === AlternantSequenceType.PERIODIQUE ? null : await this.documentTemplates.findSystemTemplate(type);
         const template: ResolvedSequenceDocumentParts | null = resolvedTemplate
             ? {
                   maitreApprentissage: resolvedTemplate.maitre_apprentissage,

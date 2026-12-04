@@ -179,6 +179,8 @@ export interface MatchingCandidate {
     status?: MatchedCandidateStatus;
     description?: string;
     identity_description?: string;
+    /** Verrou de la description (fiche candidat) — snapshot, voir aussi la version à jour dans `OfferService.find`. */
+    description_locked?: boolean;
     cv_webview?: string;
     has_cv?: boolean;
     /** Candidat en rupture (statut global, pas le statut de matching) — snapshot pris à l'ajout, voir `OfferService.find` pour la version à jour (#1010). */
@@ -198,6 +200,8 @@ export interface MatchingCandidate {
 export interface Matching {
     status?: OfferStatus;
     candidates?: MatchingCandidate[];
+    /** Candidats écartés du matching automatique par un RH (bouton « Non ») — exclus des suggestions. */
+    dismissed_candidate_ids?: string[];
     interview_slots?: string[];
     interview_location?: string;
 }

@@ -48,6 +48,7 @@ export const matchingCandidateSchema = new Schema<MatchingCandidate>(
         status: { type: String, enum: Object.values(MatchedCandidateStatus) },
         description: { type: String },
         identity_description: { type: String },
+        description_locked: { type: Boolean },
         cv_webview: { type: String },
         has_cv: { type: Boolean },
         is_rupture: { type: Boolean },
@@ -67,6 +68,7 @@ export const matchingSchema = new Schema<Matching>(
     {
         status: { type: String, enum: Object.values(OfferStatus), default: OfferStatus.NOT_MATCHED },
         candidates: { type: [matchingCandidateSchema], default: [] },
+        dismissed_candidate_ids: { type: [String], default: [] },
         interview_slots: { type: [String], default: [] },
         interview_location: { type: String },
     },

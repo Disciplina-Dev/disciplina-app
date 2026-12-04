@@ -7,15 +7,16 @@ import {
     createTemplate,
     updateTemplate,
     deleteTemplate,
-    uploadAttachment,
+    uploadAttachments,
     deleteAttachment,
-    resolveAttachment,
+    resolveAttachments,
     getSignature,
     putSignature,
     deleteSignature,
     getCommercialSignature,
     putCommercialSignature,
 } from './controller';
+import { MAX_TEMPLATE_ATTACHMENTS } from '../../services/MailTemplateService';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -39,7 +40,7 @@ router.post('/', ...access, json, createTemplate);
 router.put('/:id', ...access, json, updateTemplate);
 router.delete('/:id', ...access, deleteTemplate);
 
-// Pièce jointe (1 par modèle)
-router.post('/:id/attachment', ...access, upload.single('file'), uploadAttachment);
-router.get('/:id/attachment', ...access, resolveAttachment);
-router.delete('/:id/attachment', ...access, deleteAttachment);
+// Pièces jointes (0..n par modèle)
+router.post('/:id/attachments', ...access, upload.array('files', MAX_TEMPLATE_ATTACHMENTS), uploadAttachments);
+router.get('/:id/attachments', ...access, resolveAttachments);
+router.delete('/:id/attachments/:attachmentId', ...access, deleteAttachment);

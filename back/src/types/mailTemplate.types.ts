@@ -50,6 +50,7 @@ export const PEDA_LEVEL_LABELS: Record<PedaLevel, string> = {
 
 /** Pièce jointe d'un modèle : le fichier original est zippé et stocké sur le Drive de l'utilisateur. */
 export interface MailTemplateAttachment {
+    id: string; // identifiant stable (uuid) permettant la suppression unitaire
     filename: string; // nom original (ex: "plaquette.pdf")
     contentType: string; // type MIME original
     driveFileId: string; // id du .zip sur Drive
@@ -68,7 +69,8 @@ export interface MailTemplate {
     kind: MailTemplateKind | null;
     /** Couleur de cadre hex appliquée à l'envoi ; null = classique (pas d'enveloppe). */
     theme: string | null;
-    attachment: MailTemplateAttachment | null;
+    /** Pièces jointes du modèle (0..n), stockées zippées sur Drive. */
+    attachments: MailTemplateAttachment[];
     created_at: Date;
     updated_at: Date;
 }

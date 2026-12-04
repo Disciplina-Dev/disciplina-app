@@ -401,6 +401,16 @@ export class CandidateRepository {
             .lean();
     }
 
+    /** Description courante et verrou pour les ids demandés (matching → fiche vivante). */
+    async findDescriptionStatesByIds(
+        ids: string[],
+    ): Promise<Array<{ _id: string; identity?: { description?: string; description_locked?: boolean } }>> {
+        return getModels()
+            .Candidate.find({ _id: { $in: ids } })
+            .select({ _id: 1, 'identity.description': 1, 'identity.description_locked': 1 })
+            .lean();
+    }
+
     /** Statut global (en direct) des candidats demandés — voir `OfferService.find` (#1010). */
     async findStatusesByIds(ids: string[]): Promise<Array<{ _id: string; status?: CandidateStatus }>> {
         return getModels()
@@ -416,6 +426,23 @@ export class CandidateRepository {
         return getModels()
             .Candidate.find({ _id: { $in: ids } })
             .select({ consentments: 1, _id: 1 })
+            .lean();
+    }
+
+    /**
+     * Retrait de consentement (GDPR_INF_08.2) : passe les types donnés à `false`
+     * sans toucher au reste de la fiche (ni date ni version : l'horodatage du
+     * retrait vit dans `candidate_consent_history`). Sans effet sur une fiche
+     * dépourvue de `consentments`.
+     */
+    async withdrawConsents(id: string, types: string[]): Promise<Candidate | null> {
+        const set = Object.fromEntries(types.map((type) => [`consentments.${type}`, false]));
+        return getModels()
+            .Candidate.findOneAndUpdate(
+                { _id: id, consentments: { $exists: true } },
+                { $set: set },
+                { returnDocument: 'after', runValidators: true, context: 'query' },
+            )
             .lean();
     }
 
@@ -629,6 +656,11 @@ export class CandidateRepository {
 
     async delete(id: string): Promise<boolean> {
         return (await getModels().Candidate.deleteOne({ _id: id })).deletedCount > 0;
+    }
+
+    /** Effacement : supprime l'avatar stocké en base (collection candidate_avatars). */
+    async deleteAvatar(id: string): Promise<boolean> {
+        return (await getModels().CandidateAvatar.deleteOne({ candidate_id: id })).deletedCount > 0;
     }
 
     /**

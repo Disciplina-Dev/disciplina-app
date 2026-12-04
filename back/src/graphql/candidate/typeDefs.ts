@@ -156,11 +156,15 @@ export const typeDefs = gql`
         dateOfBirth: String
         placeOfBirth: String
         departmentOfBirth: String
+        bornInFrance: Boolean
+        nationality: Int
+        residencePermit: Boolean
         age: Int
         sex: String
         address: String
         postalCode: String
         city: String
+        country: String
         drivingLicenseB: Boolean
         hasVehicle: Boolean
         transportMeans: String
@@ -168,6 +172,8 @@ export const typeDefs = gql`
         hadApprenticeshipContract: Boolean
         apprenticeshipContractDetails: String
         description: String
+        descriptionSource: String
+        descriptionLocked: Boolean
         avatarUpdatedAt: String
         driveAvatarFileId: String
     }
@@ -312,17 +318,21 @@ export const typeDefs = gql`
         answer: String
     }
 
-    "Créneau horaire d'immersion (jour + début/fin)."
+    "Créneau horaire d'immersion : jour + plages matin/après-midi facultatives (découpage possible en deux shifts)."
     type ImmersionScheduleSlot {
         day: String
-        startHour: String
-        endHour: String
+        morningStartHour: String
+        morningEndHour: String
+        afternoonStartHour: String
+        afternoonEndHour: String
     }
 
     input ImmersionScheduleSlotInput {
         day: String
-        startHour: String
-        endHour: String
+        morningStartHour: String
+        morningEndHour: String
+        afternoonStartHour: String
+        afternoonEndHour: String
     }
 
     type Candidate {
@@ -383,11 +393,15 @@ export const typeDefs = gql`
         dateOfBirth: String
         placeOfBirth: String
         departmentOfBirth: String
+        bornInFrance: Boolean
+        nationality: Int
+        residencePermit: Boolean
         age: Int
         sex: String
         address: String
         postalCode: String
         city: String
+        country: String
         drivingLicenseB: Boolean
         hasVehicle: Boolean
         transportMeans: String
@@ -395,6 +409,12 @@ export const typeDefs = gql`
         hadApprenticeshipContract: Boolean
         apprenticeshipContractDetails: String
         description: String
+        # "auto" : résumé régénéré automatiquement ; "manual" : texte RH protégé.
+        # Un texte qui diffère de l'existant est considéré comme manuel par défaut.
+        descriptionSource: String
+        # Verrou : tant qu'il est actif, la description est immuable. Un
+        # déverrouillage explicite (false) est le seul moyen de la rouvrir.
+        descriptionLocked: Boolean
     }
 
     input EducationInput {
@@ -659,6 +679,62 @@ export const typeDefs = gql`
         createdAt: String!
     }
 
+    "Type de consentement candidat (GDPR_INF_08.2)."
+    enum ConsentType {
+        DATA_PROCESSING
+        DATA_SHARING
+        AI_PROCESSING
+        PHOTO_PROCESSING
+    }
+
+    enum ConsentAction {
+        GRANT
+        WITHDRAW
+    }
+
+    enum ConsentSource {
+        CREATE
+        UPDATE
+        WITHDRAWAL
+        BACKFILL
+    }
+
+    "Un événement de l'historique des consentements (octroi ou retrait, horodatage serveur)."
+    type CandidateConsentEvent {
+        id: ID!
+        consentType: ConsentType!
+        action: ConsentAction!
+        consentVersion: String!
+        source: ConsentSource!
+        recordedByName: String
+        recordedAt: String!
+    }
+
+    enum CandidateAccessAction {
+        VIEW
+        LIST
+        SSN_UNMASK
+        PDF_EXPORT
+        CV_READ
+        FILE_READ
+        AVATAR_READ
+    }
+
+    enum CandidateAccessActorType {
+        STAFF
+        EXTERNAL
+    }
+
+    "Une lecture ou un export de données d'une fiche candidat (journal d'accès, horodatage serveur)."
+    type CandidateAccessEvent {
+        id: ID!
+        action: CandidateAccessAction!
+        actorType: CandidateAccessActorType!
+        actorId: Int
+        actorName: String
+        occurredAt: String!
+    }
+
     type DriveTpFolder {
         tp: TitleProfessionalType!
         region: String!
@@ -701,6 +777,9 @@ export const typeDefs = gql`
         candidateByEmail(email: String!): CandidateEmailCheck!
         matchCandidate(id: String!): Candidate!
         candidateHistory(candidateId: String!): [CandidateHistoryEntry!]!
+        candidateConsentHistory(candidateId: String!): [CandidateConsentEvent!]!
+        "Journal des lectures / exports d'une fiche, du plus récent au plus ancien (RESPONSABLE+)."
+        candidateAccessLog(candidateId: String!, limit: Int): [CandidateAccessEvent!]!
         driveFolderConfig: DriveFolderConfig!
         unmaskCandidateSsn(id: String!): String
     }
@@ -708,6 +787,9 @@ export const typeDefs = gql`
     type Mutation {
         createCandidate(input: CreateCandidateInput!): Candidate!
         updateCandidate(id: String!, input: UpdateCandidateInput!): Candidate!
+        "Édition ciblée de la description (avec verrou optionnel), sans renvoyer toute l'identité."
+        updateCandidateDescription(id: String!, description: String, descriptionLocked: Boolean): Candidate!
+        withdrawCandidateConsent(id: String!, types: [ConsentType!]!): Candidate!
         deleteCandidate(id: String!): Boolean!
         createCandidateDriveFolder(id: String!): Candidate!
         addCandidateHistoryEntry(candidateId: String!, description: String!): CandidateHistoryEntry!

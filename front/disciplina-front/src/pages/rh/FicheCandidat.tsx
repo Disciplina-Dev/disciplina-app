@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { IconAlert, IconArrowLeft, IconCamera, IconClipboardCheck, IconDownload, IconEdit, IconExternalLink, IconEye, IconEyeOff, IconFile, IconFolderPlus, IconImage, IconLoader, IconMail, IconQrCode, IconRefresh, IconSpreadsheet, IconTrash, IconUpload, IconUser } from '@/components/ui/icons'
+import { IconAlert, IconArrowLeft, IconCamera, IconClipboardCheck, IconDownload, IconEdit, IconExternalLink, IconEye, IconEyeOff, IconFile, IconFolderPlus, IconImage, IconLoader, IconLock, IconMail, IconQrCode, IconRefresh, IconSpreadsheet, IconTrash, IconUpload, IconUser } from '@/components/ui/icons'
 import WebcamCaptureModal from '@/components/rh/WebcamCaptureModal'
 import CandidateAvatar from '@/components/rh/CandidateAvatar'
 import MatchedJobsList from '@/features/candidats/components/MatchedJobsList'
+import ImmersionScheduleEditor from '@/features/candidats/components/ImmersionScheduleEditor'
 import CandidateSentCompaniesCallout from '@/features/candidats/components/CandidateSentCompaniesCallout'
+import CandidateMatchPropositionsCallout from '@/features/candidats/components/CandidateMatchPropositionsCallout'
 import CandidateHistory from '@/features/candidats/components/CandidateHistory'
 import ContractModal from '@/features/candidats/components/ContractModal'
 import CandidateFormModal from '@/components/rh/CandidateFormModal'
@@ -13,13 +15,14 @@ import { offerGraphqlClient, graphqlClient, candidateGraphqlClient } from '@/gra
 import { GET_CANDIDATE_MATCHED_OFFER_IDS, GET_CANDIDATE_PLACEMENT, GET_CANDIDATE_SENT_COMPANIES, GET_COMPANY_OPTIONS, MATCH_OFFER, UNMASK_SSN, UPDATE_CANDIDATE_FULL } from '@/graphql/queries'
 import { useMailTemplatesStore, type MailAttachment } from '@/store/mailTemplatesStore'
 import { apiFetch, apiJson } from '@/api/httpClient'
-import { CandidateStatus, TrainingSite, TitleProfessionalType, SchoolLevel, SCHOOL_LEVEL_LABELS } from '@/types/candidate'
+import { CandidateStatus, TrainingSite, TitleProfessionalType, SchoolLevel, SCHOOL_LEVEL_LABELS, NATIONALITY_LABELS } from '@/types/candidate'
 import { formatCommune } from '@/data/reunionCommunes'
 import { DISCOVERY_SOURCE_LABELS, ALL_DESIRED_SECTORS } from '@/data/candidateTemplates'
 import { SECTEUR_LABELS } from '@/constants/secteurs'
-import type { Candidate, DiscoverySource, PedagogicalRecommendations } from '@/types/candidate'
+import type { Candidate, DiscoverySource, ImmersionScheduleSlot, PedagogicalRecommendations } from '@/types/candidate'
 import type { ScheduleSlot } from '@/types/needsAnalysis'
-import { computeAge, isSenior } from '@/utils/age'
+import { offerSlotToImmersionSlot } from '@/utils/schedule'
+import { computeAge, formatDateOfBirth, isSenior } from '@/utils/age'
 import { gateThresholdForTps } from '@/utils/testGateThreshold'
 import {
   TEST_FAILURE_NO_SHARE_VALUE,
@@ -30,7 +33,10 @@ import {
 import Button from '@/components/ui/Button'
 import MailModal from '@/components/ui/MailModal'
 import ClassMarkerLinksModal from '@/components/rh/ClassMarkerLinksModal'
+import QuestionnaireLinksModal from '@/components/rh/QuestionnaireLinksModal'
+import CandidateQuestionnaireStatus from '@/components/rh/CandidateQuestionnaireStatus'
 import FilizFolderModal from '@/components/rh/FilizFolderModal'
+import { DEPARTEMENTS } from '@/lib/departements'
 import ConfirmDeleteModal from '@/components/rh/ConfirmDeleteModal'
 import CandidateTestScore from '@/components/rh/CandidateTestScore'
 import PdfViewer from '@/components/rh/PdfViewer'
@@ -38,6 +44,9 @@ import { useClassMarkerResult } from '@/hooks/useClassMarkerResult'
 import { splitFullName } from '@/utils/classmarker'
 import { CANDIDATE_STATUS_LABELS, CANDIDATE_STATUS_BADGE_CLASS } from '@/constants/candidateStatus'
 import { useRegionStore } from '@/store/regionStore'
+
+// Création de dossier Filiz coupée en prod tant que le flux n'est pas validé (build avec VITE_FILIZ_FOLDER_CREATION=true pour réactiver).
+const FILIZ_FOLDER_CREATION_ENABLED = import.meta.env.DEV || import.meta.env.VITE_FILIZ_FOLDER_CREATION === 'true'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -223,65 +232,6 @@ function Card({ children, className = '' }: { children: React.ReactNode; classNa
   )
 }
 
-const IMMERSION_DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
-
-// Éditeur compact des horaires d'immersion (jours activables + créneau début/fin).
-// Même forme que ScheduleSlot (day/startHour/endHour) : seuls les jours activés sont persistés.
-function ImmersionScheduleEditor({ value, onChange }: {
-  value: ScheduleSlot[]
-  onChange: (slots: ScheduleSlot[]) => void
-}) {
-  const slotFor = (day: string) => value.find((s) => s.day === day)
-  const setHour = (day: string, field: 'startHour' | 'endHour', hour: string) => {
-    onChange(value.map((s) => (s.day === day ? { ...s, [field]: hour } : s)))
-  }
-  const setEnabled = (day: string, on: boolean) => {
-    const others = value.filter((s) => s.day !== day)
-    onChange(on ? [...others, { day, startHour: '08:00', endHour: '17:00' }] : others)
-  }
-  return (
-    <div className="flex flex-col gap-1.5">
-      {IMMERSION_DAYS.map((day) => {
-        const slot = slotFor(day)
-        const enabled = !!slot
-        return (
-          <div key={day} className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setEnabled(day, !enabled)}
-              className={[
-                'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded border transition-colors',
-                enabled ? 'border-blue bg-blue' : 'border-[var(--ds-border-strong)] bg-[var(--ds-surface)]',
-              ].join(' ')}
-              aria-label={`${enabled ? 'Désactiver' : 'Activer'} ${day}`}
-            >
-              {enabled && <span className="text-[11px] font-bold text-white">✓</span>}
-            </button>
-            <span className={enabled ? 'w-20 text-sm font-medium text-[var(--ds-text)]' : 'w-20 text-sm text-[var(--ds-text-subtle)]'}>
-              {day}
-            </span>
-            <input
-              type="time"
-              disabled={!enabled}
-              value={slot?.startHour ?? ''}
-              onChange={(e) => setHour(day, 'startHour', e.target.value)}
-              className="w-28 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2 py-1.5 text-sm text-[var(--ds-text)] outline-none focus:border-blue disabled:cursor-not-allowed disabled:bg-[var(--ds-surface-sunken)] disabled:text-[var(--ds-text-subtle)]"
-            />
-            <span className="text-xs text-[var(--ds-text-subtle)]">→</span>
-            <input
-              type="time"
-              disabled={!enabled}
-              value={slot?.endHour ?? ''}
-              onChange={(e) => setHour(day, 'endHour', e.target.value)}
-              className="w-28 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2 py-1.5 text-sm text-[var(--ds-text)] outline-none focus:border-blue disabled:cursor-not-allowed disabled:bg-[var(--ds-surface-sunken)] disabled:text-[var(--ds-text-subtle)]"
-            />
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function FicheCandidat() {
@@ -293,7 +243,7 @@ export default function FicheCandidat() {
   const { deleteCandidate } = useDeleteCandidate()
   // Verdict du test : la moyenne est à 50%. L'AB n'est possible que si le candidat
   // a réussi au moins un test (>= 50%).
-  const { result: testResult } = useClassMarkerResult(id)
+  const { result: testResult, progress: testProgress } = useClassMarkerResult(id)
   const testPassed =
     !!testResult && typeof testResult.percentage === 'number' && testResult.percentage >= 50
 
@@ -318,6 +268,7 @@ export default function FicheCandidat() {
   const [mailMode, setMailMode] = useState<'regular' | 'cv-import' | null>(null)
   const [cvChoiceOpen, setCvChoiceOpen] = useState<'top' | 'bottom' | null>(null)
   const [showClassMarker, setShowClassMarker] = useState(false)
+  const [showQuestionnaire, setShowQuestionnaire] = useState(false)
   const [showFilizModal, setShowFilizModal] = useState(false)
   const [capturingPhoto, setCapturingPhoto] = useState(false)
   const [creatingFolder, setCreatingFolder] = useState(false)
@@ -340,7 +291,7 @@ export default function FicheCandidat() {
   const [immersionEnd, setImmersionEnd] = useState('')
   const [immersionCompanyId, setImmersionCompanyId] = useState('')
   const [immersionConventionNumber, setImmersionConventionNumber] = useState('')
-  const [immersionSchedule, setImmersionSchedule] = useState<ScheduleSlot[]>([])
+  const [immersionSchedule, setImmersionSchedule] = useState<ImmersionScheduleSlot[]>([])
   const [companyOptions, setCompanyOptions] = useState<{ id: number; name: string }[]>([])
   const [companyQuery, setCompanyQuery] = useState('')
   const [unavailableModalOpen, setUnavailableModalOpen] = useState(false)
@@ -642,6 +593,10 @@ export default function FicheCandidat() {
   // la Description. Ne régénère pas si une description existe déjà (sauf confirmation).
   const handleGenerateDescription = async () => {
     if (!formData) return
+    if (formData.identity.description_locked) {
+      setSaveError('La description est verrouillée : déverrouillez-la pour la régénérer.')
+      return
+    }
     if (formData.identity.description?.trim() &&
         !window.confirm('Une description existe déjà. La remplacer par un résumé généré ?')) {
       return
@@ -653,11 +608,35 @@ export default function FicheCandidat() {
     }
     const updated = { ...formData, identity: { ...formData.identity, description: summary } }
     setFormData(updated)
-    try { await update(updated._id, updated) } catch { setSaveError('Erreur lors de l\'enregistrement du résumé') }
+    try {
+      // `description_source: 'auto'` : le résumé reste régénérable automatiquement
+      // lors des prochaines mises à jour du dossier.
+      await update(updated._id, {
+        ...updated,
+        identity: { ...updated.identity, description_source: 'auto' },
+      })
+    } catch { setSaveError('Erreur lors de l\'enregistrement du résumé') }
+  }
+
+  const handleToggleDescriptionLock = async () => {
+    if (!formData) return
+    const locked = !formData.identity.description_locked
+    const updated = { ...formData, identity: { ...formData.identity, description_locked: locked } }
+    setFormData(updated)
+    try {
+      await update(updated._id, updated)
+    } catch {
+      setFormData(formData)
+      setSaveError(locked ? 'Erreur lors du verrouillage de la description' : 'Erreur lors du déverrouillage de la description')
+    }
   }
 
   const handleGenerateAiSummary = async () => {
     if (!formData) return
+    if (formData.identity.description_locked) {
+      setAiSummaryError('La description est verrouillée : déverrouillez-la pour générer un résumé.')
+      return
+    }
     setAiSummaryLoading(true)
     setAiSummaryError(null)
     setAiSummaryText('')
@@ -679,10 +658,19 @@ export default function FicheCandidat() {
 
   const handleSaveAiSummary = async () => {
     if (!formData || !aiSummaryText.trim()) return
+    if (formData.identity.description_locked) {
+      setAiSummaryError('La description est verrouillée : déverrouillez-la pour enregistrer un résumé.')
+      return
+    }
     const updated = { ...formData, identity: { ...formData.identity, description: aiSummaryText } }
     setFormData(updated)
     try {
-      await update(updated._id, updated)
+      // Résumé IA validé par un RH : marqué manuel pour ne plus être écrasé par
+      // la génération automatique.
+      await update(updated._id, {
+        ...updated,
+        identity: { ...updated.identity, description_source: 'manual' },
+      })
       setAiSummaryOpen(false)
     } catch {
       setAiSummaryError('Erreur lors de l\'enregistrement')
@@ -737,7 +725,9 @@ export default function FicheCandidat() {
                 setImmersionCompanyId(String(offer.companyInfos.id))
                 if (offer.companyInfos?.name) setCompanyQuery(offer.companyInfos.name)
               }
-              const schedule = (offer.schedule as ScheduleSlot[] | undefined)?.filter(s => s?.day) ?? []
+              const schedule = (offer.schedule as ScheduleSlot[] | undefined)
+                ?.filter(s => s?.day)
+                .map(offerSlotToImmersionSlot) ?? []
               if (schedule.length > 0) setImmersionSchedule(schedule)
             }
           }
@@ -1078,6 +1068,9 @@ export default function FicheCandidat() {
         {/* ── Déjà envoyé en entreprise via le matching ── */}
         {id && <CandidateSentCompaniesCallout candidateId={id} />}
 
+        {/* ── Propositions de matching et réponses oui / non du candidat ── */}
+        {id && <CandidateMatchPropositionsCallout candidateId={id} />}
+
         {formData.status === CandidateStatus.TEST_FAILED && formData.test_failure_pending && (
           <div className="rounded-xl border border-[var(--ds-warning)] bg-[var(--ds-warning-bg)] p-4 flex flex-col gap-3">
             <div className="flex items-center gap-2 text-[var(--ds-warning)] font-bold text-sm">
@@ -1132,10 +1125,10 @@ export default function FicheCandidat() {
           )}
           {formData.filiz_folder_id ? (
             <Button variant="secondary" size="sm" leftIcon={<IconExternalLink width={15} height={15} style={{ color: 'var(--color-purple)' }} />}
-              onClick={() => window.open(`https://app.filiz.io/folders/${formData.filiz_folder_id}`, '_blank')}>
+              onClick={() => window.open(`${import.meta.env.VITE_FILIZ_APP_URL ?? 'https://app.filiz.io'}/folders/${formData.filiz_folder_id}`, '_blank', 'noopener,noreferrer')}>
               Dossier Filiz
             </Button>
-          ) : (
+          ) : FILIZ_FOLDER_CREATION_ENABLED && (
             <Button variant="secondary" size="sm" leftIcon={<IconFolderPlus width={15} height={15} style={{ color: 'var(--color-purple)' }} />}
               onClick={() => setShowFilizModal(true)}>
               Créer dossier Filiz
@@ -1164,8 +1157,8 @@ export default function FicheCandidat() {
             Envoyer un mail
           </Button>
           <Button variant="secondary" size="sm" leftIcon={<IconQrCode width={15} height={15} style={{ color: 'var(--color-purple)' }} />}
-            onClick={() => setShowClassMarker(true)}>
-            Liens de test
+            onClick={() => setShowQuestionnaire(true)}>
+            Envoyer un test
           </Button>
         </div>
 
@@ -1238,7 +1231,13 @@ export default function FicheCandidat() {
                 <Field label="Âge">
                   {(() => {
                     const liveAge = computeAge(formData.identity.date_of_birth) ?? formData.identity.age
-                    return <p className={valueCls}>{liveAge != null ? `${liveAge} ans` : '—'}</p>
+                    const dob = formatDateOfBirth(formData.identity.date_of_birth)
+                    return (
+                      <p className={valueCls}>
+                        {liveAge != null ? `${liveAge} ans` : '—'}
+                        {dob && <span className="text-[var(--ds-text-subtle)]"> · {dob}</span>}
+                      </p>
+                    )
                   })()}
                 </Field>
                 <Field label="Ville">
@@ -1259,6 +1258,12 @@ export default function FicheCandidat() {
                   <input className={inputCls} value={formData.identity.postal_code ?? ''}
                     onChange={e => updateIdentity('postal_code', e.target.value)} />
                 ) : <p className={valueCls}>{formData.identity.postal_code || '—'}</p>}
+              </Field>
+              <Field label="Pays de résidence">
+                {isEditing ? (
+                  <input className={inputCls} value={formData.identity.country ?? ''} placeholder="France"
+                    onChange={e => updateIdentity('country', e.target.value)} />
+                ) : <p className={valueCls}>{formData.identity.country || '—'}</p>}
               </Field>
               <Field label="Permis B">
                 {isEditing ? (
@@ -1313,11 +1318,49 @@ export default function FicheCandidat() {
                 </Field>
                 <Field label="Département de naissance">
                   {isEditing ? (
-                    <input className={inputCls} value={formData.identity.department_of_birth ?? ''}
-                      onChange={e => updateIdentity('department_of_birth', e.target.value)} />
+                    <select className={selectCls} value={formData.identity.department_of_birth ?? ''}
+                      onChange={e => updateIdentity('department_of_birth', e.target.value)}>
+                      <option value="">Non renseigné</option>
+                      {DEPARTEMENTS.map(d => <option key={d.code} value={d.code}>{d.label}</option>)}
+                    </select>
                   ) : <p className={valueCls}>{formData.identity.department_of_birth || '—'}</p>}
                 </Field>
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Nationalité">
+                  {isEditing ? (
+                    <select className={selectCls} value={formData.identity.nationality ?? ''}
+                      onChange={e => updateIdentity('nationality', e.target.value ? Number(e.target.value) : undefined)}>
+                      <option value="">Non renseignée</option>
+                      <option value={1}>Française</option>
+                      <option value={2}>Pays européen</option>
+                      <option value={3}>Autre</option>
+                    </select>
+                  ) : <p className={valueCls}>{NATIONALITY_LABELS[formData.identity.nationality ?? 0] ?? '—'}</p>}
+                </Field>
+                <Field label="Né en France">
+                  {isEditing ? (
+                    <select className={selectCls}
+                      value={formData.identity.born_in_france == null ? '' : String(formData.identity.born_in_france)}
+                      onChange={e => updateIdentity('born_in_france', e.target.value === '' ? undefined : e.target.value === 'true')}>
+                      <option value="">Non renseigné</option>
+                      <option value="true">Oui</option>
+                      <option value="false">Non</option>
+                    </select>
+                  ) : <p className={valueCls}>{formData.identity.born_in_france == null ? '—' : formData.identity.born_in_france ? 'Oui' : 'Non'}</p>}
+                </Field>
+              </div>
+              {formData.identity.nationality === 3 && (
+                <Field label="Titre de séjour autorisant à travailler">
+                  {isEditing ? (
+                    <label className="mt-2 flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" className="rounded" checked={!!formData.identity.residence_permit}
+                        onChange={e => updateIdentity('residence_permit', e.target.checked)} />
+                      <span className="text-sm text-[var(--ds-text-muted)]">Oui</span>
+                    </label>
+                  ) : <p className={valueCls}>{formData.identity.residence_permit ? 'Oui' : 'Non'}</p>}
+                </Field>
+              )}
               <Field label="Sexe">
                 {isEditing ? (
                   <select className={selectCls} value={formData.identity.sex ?? ''}
@@ -1334,19 +1377,37 @@ export default function FicheCandidat() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        onClick={handleToggleDescriptionLock}
+                        title={formData.identity.description_locked
+                          ? 'Déverrouiller la description'
+                          : 'Verrouiller la description (aucune modification, y compris la régénération automatique)'}
+                        className={`flex items-center gap-1 text-[11px] font-semibold hover:underline ${
+                          formData.identity.description_locked ? 'text-[var(--ds-warning)]' : 'text-[var(--ds-text-subtle)]'
+                        }`}>
+                        <IconLock width={11} height={11} />
+                        {formData.identity.description_locked ? 'Déverrouiller' : 'Verrouiller'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={handleGenerateDescription}
-                        className="text-[11px] font-semibold text-purple hover:underline">
+                        disabled={formData.identity.description_locked}
+                        className="text-[11px] font-semibold text-purple hover:underline disabled:opacity-40 disabled:cursor-not-allowed">
                         {formData.identity.description?.trim() ? 'Régénérer' : 'Générer le résumé'}
                       </button>
                       <button
                         type="button"
                         onClick={handleGenerateAiSummary}
-                        disabled={aiSummaryLoading}
-                        className="text-[11px] font-semibold text-purple hover:underline disabled:opacity-40">
+                        disabled={aiSummaryLoading || formData.identity.description_locked}
+                        className="text-[11px] font-semibold text-purple hover:underline disabled:opacity-40 disabled:cursor-not-allowed">
                         {aiSummaryLoading ? 'IA…' : 'Résumé IA'}
                       </button>
                     </div>
                   </div>
+                {formData.identity.description_locked && (
+                  <p className="mt-1 text-xs text-[var(--ds-text-subtle)]">
+                    Description verrouillée : elle n'est plus modifiable (ni régénération automatique, ni résumé IA, ni proposition matching).
+                  </p>
+                )}
                 {aiSummaryError && (
                   <p className="mt-1 text-xs text-[var(--ds-danger)]">{aiSummaryError}</p>
                 )}
@@ -1845,7 +1906,7 @@ export default function FicheCandidat() {
                 ) : <p className={valueCls}>{formData.job_info?.questions_concerns || '—'}</p>}
               </Field>
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Disponible le week-end">
+                <Field label="Inconvénient de travailler le week-end">
                   {isEditing ? (
                     <label className="mt-2 flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" className="rounded" checked={!!formData.job_info?.weekend_work}
@@ -1943,6 +2004,7 @@ export default function FicheCandidat() {
           {id && <div className="md:col-span-2"><CandidateHistory candidateId={id} /></div>}
 
           {/* Résultat ClassMarker */}
+          {id && <CandidateQuestionnaireStatus candidateId={id} live={testProgress} />}
           {id && <div className="md:col-span-2"><CandidateTestScore candidateId={id} /></div>}
 
           {/* Dossier Drive */}
@@ -2117,6 +2179,17 @@ export default function FicheCandidat() {
         />
       )}
 
+      {showQuestionnaire && formData._id && (
+        <QuestionnaireLinksModal
+          open={showQuestionnaire}
+          onClose={() => setShowQuestionnaire(false)}
+          candidateId={formData._id}
+          candidateName={formData.identity?.full_name ?? `${first} ${last}`}
+          live={testProgress}
+          onOpenLegacy={() => { setShowQuestionnaire(false); setShowClassMarker(true) }}
+        />
+      )}
+
       {showClassMarker && (
         <ClassMarkerLinksModal
           open={showClassMarker}
@@ -2128,12 +2201,12 @@ export default function FicheCandidat() {
         />
       )}
 
-      <FilizFolderModal
+      {FILIZ_FOLDER_CREATION_ENABLED && <FilizFolderModal
         open={showFilizModal}
         onClose={() => setShowFilizModal(false)}
         candidateId={formData._id}
         onSuccess={(filizFolderId) => setFormData(prev => prev ? { ...prev, filiz_folder_id: filizFolderId } : prev)}
-      />
+      />}
       <ConfirmDeleteModal
         open={showDeleteModal}
         onClose={() => setShowDeleteModal(false)}

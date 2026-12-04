@@ -8,6 +8,7 @@ import { UserRepository } from '../../repositories/mysql/UserRepository';
 import { CandidateService } from '../CandidateService';
 import { OfferStatus, MatchedCandidateStatus, Sex } from '../../types/matching.types';
 import { TitleProfessionalType, CandidateStatus } from '../../types/candidate.types';
+import { NotificationRepository } from '../../repositories/mongo/NotificationRepository';
 
 async function createRhUser(suffix: number): Promise<{ id: number; email: string }> {
     const repo = new UserRepository();
@@ -92,6 +93,11 @@ describe('MatchAccessService', () => {
         expect(row?.external_email).toBe(`company-${suffix}@test.local`);
         expect(row?.status).toBe('SENDING');
         expect(session.link).toContain(`/external/authenticate?sig=${session.signature}`);
+
+        // #1074 : une fois proposé à l'entreprise, le candidat doit passer en
+        // SEND (« déjà envoyé ») et ne plus rester dans la liste « à envoyer ».
+        const offer = await new OfferRepository().findById(offerId);
+        expect(offer?.matching?.candidates?.[0].status).toBe(MatchedCandidateStatus.SEND);
     });
 
     it('passes cc recipients through to the session credentials (mail only, not stored)', async () => {
@@ -141,14 +147,7 @@ describe('MatchAccessService', () => {
 
         const sendInvitation = vi.fn().mockResolvedValue(undefined);
         const stubMailService = { sendInvitation } as unknown as InterviewMailService;
-        const service = new MatchAccessService(
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            stubMailService,
-        );
+        const service = new MatchAccessService(undefined, undefined, undefined, undefined, undefined, stubMailService);
 
         const offerId = `job-matchaccess-${suffix}`;
         const candidateId = `cand-matchaccess-${suffix}`;
@@ -248,5 +247,253 @@ describe('MatchAccessService', () => {
                 candidates: [{ id: candidateId }],
             }),
         ).rejects.toThrow(/consentement.*partage|data_sharing/i);
+    });
+
+    it('notifies RHs when the company requests an interview or marks a coup de cœur', async () => {
+        const suffix = Date.now();
+        const rh = await createRhUser(suffix);
+        const offerId = `job-matchaccess-answers-${suffix}`;
+        const interviewId = `cand-matchaccess-interview-${suffix}`;
+        const favoriteId = `cand-matchaccess-favorite-${suffix}`;
+        await Promise.all([
+            seedCandidateDoc(interviewId, suffix, true),
+            seedCandidateDoc(favoriteId, suffix + 1, true),
+        ]);
+
+        await seedOffer({
+            _id: offerId,
+            company_name: `MatchAccess Answers Corp ${suffix}`,
+            status: OfferStatus.CV_SEND,
+            candidates: [
+                {
+                    id: interviewId,
+                    full_name: `Candidat Entretien ${suffix}`,
+                    email: `candidate-interview-${suffix}@test.local`,
+                    age: 20,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
+                {
+                    id: favoriteId,
+                    full_name: `Candidat Coup de coeur ${suffix}`,
+                    email: `candidate-favorite-${suffix}@test.local`,
+                    age: 22,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
+            ],
+        });
+
+        const service = new MatchAccessService();
+        const session = await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail: `company-${suffix}@test.local`,
+            candidates: [{ id: interviewId }, { id: favoriteId }],
+        });
+
+        await service.submitAnswers(session.signature, [
+            { candidateId: interviewId, status: MatchedCandidateStatus.INTERVIEW },
+            { candidateId: favoriteId, status: MatchedCandidateStatus.IMMERSING },
+        ]);
+
+        const notifications = await new NotificationRepository().findForUser(rh.id);
+        const interview = notifications.find((n) => n.type === 'company_interview_request');
+        const favorite = notifications.find((n) => n.type === 'company_candidate_favorite');
+
+        expect(interview).toBeDefined();
+        expect(interview?.category).toBe('candidate');
+        expect(interview?.title).toBe("Entretien demandé par l'entreprise");
+        expect(interview?.message).toContain(`Candidat Entretien ${suffix}`);
+        expect(interview?.link).toContain(`offer=${offerId}`);
+
+        expect(favorite).toBeDefined();
+        expect(favorite?.category).toBe('candidate');
+        expect(favorite?.level).toBe('success');
+        expect(favorite?.title).toBe("Coup de cœur de l'entreprise");
+        expect(favorite?.message).toContain(`Candidat Coup de coeur ${suffix}`);
+    });
+
+    it('does not notify RHs when the company refuses a candidate', async () => {
+        const suffix = Date.now();
+        const rh = await createRhUser(suffix);
+        const offerId = `job-matchaccess-refused-${suffix}`;
+        const candidateId = `cand-matchaccess-refused-${suffix}`;
+        await seedCandidateDoc(candidateId, suffix, true);
+
+        await seedOffer({
+            _id: offerId,
+            company_name: `MatchAccess Refused Corp ${suffix}`,
+            status: OfferStatus.CV_SEND,
+            candidates: [
+                {
+                    id: candidateId,
+                    full_name: `Candidat Refusé ${suffix}`,
+                    email: `candidate-refused-${suffix}@test.local`,
+                    age: 20,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
+            ],
+        });
+
+        const service = new MatchAccessService();
+        const session = await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail: `company-${suffix}@test.local`,
+            candidates: [{ id: candidateId }],
+        });
+
+        await service.submitAnswers(session.signature, [
+            { candidateId, status: MatchedCandidateStatus.REFUSED, comment: 'Profil trop junior' },
+        ]);
+
+        const notifications = await new NotificationRepository().findForUser(rh.id);
+        expect(
+            notifications.some((n) => ['company_interview_request', 'company_candidate_favorite'].includes(n.type)),
+        ).toBe(false);
+    });
+
+    it('keeps candidates from a previous send when a new batch is sent on the same offer', async () => {
+        const suffix = Date.now();
+        const rh = await createRhUser(suffix);
+        const offerId = `job-matchaccess-batches-${suffix}`;
+        const ids = ['a', 'b', 'c'].map((k) => `cand-matchaccess-batch-${k}-${suffix}`);
+        await Promise.all(ids.map((id, i) => seedCandidateDoc(id, suffix + i, true)));
+
+        await seedOffer({
+            _id: offerId,
+            company_name: `MatchAccess Corp ${suffix}`,
+            status: OfferStatus.CV_SEND,
+            candidates: ids.map((id, i) => ({
+                id,
+                full_name: `Candidate ${i} ${suffix}`,
+                email: `${id}@test.local`,
+                age: 20,
+                sex: Sex.NONE,
+                status: MatchedCandidateStatus.ACCEPTED,
+            })),
+        });
+
+        const service = new MatchAccessService();
+        const companyEmail = `company-${suffix}@test.local`;
+        const first = await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail,
+            candidates: [{ id: ids[0], description: 'Envoi de la veille' }],
+        });
+        const second = await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail,
+            candidates: [{ id: ids[1] }],
+        });
+
+        const offer = await new OfferRepository().findById(offerId);
+        const statusOf = (id: string) => offer?.matching?.candidates?.find((c) => c.id === id);
+        expect(statusOf(ids[0])?.status).toBe(MatchedCandidateStatus.SEND);
+        expect(statusOf(ids[0])?.description).toBe('Envoi de la veille');
+        expect(statusOf(ids[1])?.status).toBe(MatchedCandidateStatus.SEND);
+        expect(statusOf(ids[2])?.status).toBe(MatchedCandidateStatus.ACCEPTED);
+
+        // Les deux liens (ancien et nouveau) montrent tous les candidats en attente de réponse.
+        const shownPerLink = await Promise.all(
+            [first.signature, second.signature].map((signature) => service.getProposedCandidates(signature)),
+        );
+        for (const shown of shownPerLink) {
+            expect(shown.map((c) => c.id).sort()).toEqual([ids[0], ids[1]].sort());
+        }
+    });
+
+    it('persiste sur la fiche la description éditée dans la modale de proposition', async () => {
+        const suffix = Date.now();
+        const rh = await createRhUser(suffix);
+        const offerId = `job-matchaccess-desc-${suffix}`;
+        const candidateId = `cand-matchaccess-desc-${suffix}`;
+        await seedCandidateDoc(candidateId, suffix, true);
+
+        await seedOffer({
+            _id: offerId,
+            company_name: `MatchAccess Corp ${suffix}`,
+            status: OfferStatus.CV_SEND,
+            candidates: [
+                {
+                    id: candidateId,
+                    full_name: `Candidate ${suffix}`,
+                    email: `candidate-matchaccess-${suffix}@test.local`,
+                    age: 20,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
+            ],
+        });
+
+        const service = new MatchAccessService();
+        await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail: `company-${suffix}@test.local`,
+            candidates: [{ id: candidateId, description: 'Description retravaillée dans la modale.' }],
+        });
+
+        const sheet = await new CandidateService().findByIdReadOnly(candidateId);
+        expect(sheet?.identity.description).toBe('Description retravaillée dans la modale.');
+        expect(sheet?.identity.description_source).toBe('manual');
+
+        const offer = await new OfferRepository().findById(offerId);
+        expect(offer?.matching?.candidates?.[0].description).toBe('Description retravaillée dans la modale.');
+    });
+
+    it('ne modifie pas la fiche quand la description est verrouillée', async () => {
+        const suffix = Date.now();
+        const rh = await createRhUser(suffix);
+        const offerId = `job-matchaccess-locked-${suffix}`;
+        const candidateId = `cand-matchaccess-locked-${suffix}`;
+        await seedCandidateDoc(candidateId, suffix, true);
+
+        const candidateService = new CandidateService();
+        await candidateService.update(candidateId, {
+            identity: { description: 'Texte verrouillé sur la fiche.', description_locked: true },
+        } as any);
+
+        await seedOffer({
+            _id: offerId,
+            company_name: `MatchAccess Corp ${suffix}`,
+            status: OfferStatus.CV_SEND,
+            candidates: [
+                {
+                    id: candidateId,
+                    full_name: `Candidate ${suffix}`,
+                    email: `candidate-matchaccess-${suffix}@test.local`,
+                    age: 20,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
+            ],
+        });
+
+        const service = new MatchAccessService();
+        await service.createSession({
+            offerId,
+            rhUserId: rh.id,
+            rhEmail: rh.email,
+            companyEmail: `company-${suffix}@test.local`,
+            candidates: [{ id: candidateId, description: 'Texte imposé par la modale.' }],
+        });
+
+        const sheet = await candidateService.findByIdReadOnly(candidateId);
+        expect(sheet?.identity.description).toBe('Texte verrouillé sur la fiche.');
+        expect(sheet?.identity.description_locked).toBe(true);
+
+        // La proposition à l'entreprise réutilise le texte verrouillé, pas la saisie de la modale.
+        const offer = await new OfferRepository().findById(offerId);
+        expect(offer?.matching?.candidates?.[0].description).toBe('Texte verrouillé sur la fiche.');
     });
 });

@@ -1,6 +1,5 @@
 import { useSectors } from '@/hooks/useSectors';
-import { useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ResponsiveContainer,
@@ -15,17 +14,14 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { IconAlert, IconBell, IconChevronDown, IconClose, IconCompany, IconJob, IconLoader, IconRefresh, IconSearch, IconSignature, IconUsers } from '@/components/ui/icons'
+import { IconAlert, IconBell, IconClose, IconCompany, IconJob, IconLoader, IconRefresh, IconSearch, IconSignature, IconUsers } from '@/components/ui/icons'
 import { useCurrentUser, Permission } from '@/store/authStore';
-import { useCandidateStats, useCandidatesPage, useNeedsAnalysesForDashboard, useNeedsAnalysesPage, useUpdateNeedsAnalysisIndicator, useUpdateNeedsAnalysisTracking, useUpdateNeedsAnalysisActivationDate, type StatBucket, type TpStatusBucket } from '@/graphql/hooks';
-import { OFFERS_BY_NEEDS_ANALYSIS, GET_OFFER_HISTORY, GET_OFFERS_IMMERSION_MAP, GET_IMMERSING_CANDIDATES_MAP } from '@/graphql/queries';
-import { candidateGraphqlClient, offerGraphqlClient } from '@/graphql/client';
-import type { NeedsAnalysis } from '@/types/needsAnalysis';
+import { useCandidateStats, useCandidatesPage, useNeedsAnalysesForDashboard, type StatBucket, type TpStatusBucket } from '@/graphql/hooks';
+import CompanyDirectory from '@/features/entreprises/CompanyDirectory';
 import RhKpiPanel from '@/features/kpi/components/RhKpiPanel';
 import { CandidateStatus, TitleProfessionalType, TrainingSite } from '@/types/candidate';
 import { CANDIDATE_STATUS_LABELS, CANDIDATE_STATUS_CHART_COLOR, CANDIDATE_STATUS_ORDER } from '@/constants/candidateStatus';
-import { SECTEUR_LABELS, SECTEUR_KEYS, type SecteurKey } from '@/constants/secteurs';
-import { Sector, formatEnumLabel } from '@/features/matching/constants/jobEnums';
+import { SECTEUR_LABELS } from '@/constants/secteurs';
 import { getTrialPeriodStatus } from '@/utils/trialPeriod';
 import ChipGroup from '@/components/ui/ChipGroup'
 
@@ -67,6 +63,15 @@ const SITE_LABELS: Record<string, string> = {
 };
 
 const DISMISSED_AB_KEY = 'disciplina:dismissed-ab-ids';
+
+function formatDirectoryDate(iso?: string | null): string {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+  } catch {
+    return '—';
+  }
+}
 
 /** Index un tableau de buckets `{ key, count }` en map clé → count. */
 function indexBuckets(buckets: StatBucket[]): Record<string, number> {
@@ -181,9 +186,9 @@ function ChartCard({ title, children }: { title: string; children: React.ReactNo
   );
 }
 
-const DIRECTORY_PAGE_SIZE = 500;
-
 const CONTRACTED_PAGE_SIZE = 500;
+
+const IMMERSING_PAGE_SIZE = 500;
 
 function TrialStatusBadge({ trialEndDate }: { trialEndDate?: string }) {
   const status = getTrialPeriodStatus(trialEndDate);
@@ -328,849 +333,130 @@ function ContractedCandidatesModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function primaryTp(analysis: NeedsAnalysis): string | null {
-  const tps = analysisTps(analysis);
-  return tps.length > 0 ? tps[0] : null;
+/** Jours calendaires restant avant `iso` (négatif = date passée, null = absente/invalide). */
+function daysUntil(iso?: string): number | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  date.setHours(0, 0, 0, 0);
+  return Math.round((date.getTime() - today.getTime()) / 86_400_000);
 }
 
-function analysisTps(analysis: NeedsAnalysis): string[] {
-  return [...new Set((analysis.positions ?? []).flatMap((p) => (p.desiredTp ?? []).map((t) => t.tpType).filter(Boolean) as string[]))].sort();
-}
-
-/** Statut affiché (reflète `AbActiveBadge`) : `abStatus` manquant = Inactive. */
-function effectiveAbStatus(analysis: NeedsAnalysis): string {
-  return analysis.abStatus ?? 'INACTIVE';
-}
-
-const DIRECTORY_STATUSES = ['ACTIVE', 'ARCHIVED', 'INACTIVE'] as const;
-
-const DIRECTORY_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: 'Active',
-  ARCHIVED: 'Archivée',
-  INACTIVE: 'Inactive',
-};
-
-// Secteurs d'activité (issus de `companyInfos.activities`) proposés dans le filtre.
-const DIRECTORY_ACTIVITY_SECTORS = Object.values(Sector).filter((s) => s !== Sector.NONE);
-
-/**
- * Date d'activation de l'AB : dernier passage au statut effectif ACTIVE.
- * Repli sur la date de création pour les documents antérieurs au suivi.
- */
-function activationDateOf(analysis: NeedsAnalysis): string | null | undefined {
-  return analysis.lastActiveAt ?? analysis.createdAt;
-}
-
-interface DirectoryHistoryEntry {
-  id: string;
-  firstName?: string | null;
-  lastName?: string | null;
-  ownerEmail?: string | null;
-  text: string;
-  createdAt: string;
-}
-
-interface DirectoryHistoryState {
-  expanded: boolean;
-  loaded: boolean;
-  loading: boolean;
-  error: string | null;
-  offers: { id: string; title?: string | null }[];
-  selectedOfferId: string | null;
-  latestByOffer: Record<string, DirectoryHistoryEntry | null>;
-  textOpen: boolean;
-}
-
-function freshHistoryState(): DirectoryHistoryState {
-  return {
-    expanded: false,
-    loaded: false,
-    loading: false,
-    error: null,
-    offers: [],
-    selectedOfferId: null,
-    latestByOffer: {},
-    textOpen: false,
-  };
-}
-
-function historyAuthor(entry: DirectoryHistoryEntry): string {
-  const name = `${entry.firstName ?? ''} ${entry.lastName ?? ''}`.trim();
-  return name || 'Système';
-}
-
-function formatDirectoryDate(iso?: string | null): string {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
-  } catch {
-    return '—';
+function ImmersionStatusBadge({ immersionEndDate }: { immersionEndDate?: string }) {
+  const days = daysUntil(immersionEndDate);
+  if (days === null) {
+    return <span className="text-xs text-[var(--ds-text-subtle)]">—</span>;
   }
-}
-
-function AbActiveBadge({ status }: { status?: string | null }) {
-  if (status === 'ACTIVE') {
+  if (days < 0) {
     return (
-      <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-success)] ring-1 ring-inset ring-[var(--ds-success)]">
-        Active
+      <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-surface-sunken)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-text-muted)] ring-1 ring-inset ring-[var(--ds-border)]">
+        Terminée
       </span>
     );
   }
-  if (status === 'ARCHIVED') {
+  if (days <= 7) {
     return (
       <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-warning)] ring-1 ring-inset ring-amber-200">
-        Archivée
+        {days === 0 ? "Se termine aujourd'hui" : `Se termine dans ${days} j`}
       </span>
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-surface-sunken)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-text-muted)] ring-1 ring-inset ring-[var(--ds-border)]">
-      Inactive
+    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-success)] ring-1 ring-inset ring-[var(--ds-success)]">
+      En cours
     </span>
   );
 }
 
 /**
- * Annuaire des entreprises issues des analyses de besoin.
- * Tri : TP (ordre canonique AD, CC, NTC, REM, CADGA) puis date d'activation croissante.
+ * Liste des candidats en immersion et de leur entreprise d'accueil.
+ * Triée par fin d'immersion croissante (sans date en dernier).
  */
-
-/** Localisations uniques d'une AB (postes), libellées pour affichage. */
-function analysisLocalisations(analysis: NeedsAnalysis): string[] {
-  const raw = (analysis.positions ?? []).flatMap((p) => p.localisation ?? []);
-  return [...new Set(raw.filter(Boolean) as string[])].sort();
-}
-
-function formatLocalisationCell(analysis: NeedsAnalysis): string {
-  const locs = analysisLocalisations(analysis).map((l) => formatEnumLabel(l));
-  const commune = analysis.companyInfos?.commune?.trim();
-  if (commune && !locs.some((l) => l.toLowerCase() === commune.toLowerCase())) {
-    locs.push(commune);
-  }
-  return locs.length > 0 ? locs.join(', ') : '—';
-}
-
-function commercialLabel(analysis: NeedsAnalysis): string {
-  return analysis.salerInfo?.email?.trim() || '—';
-}
-
-type IndicatorColor = 'WHITE' | 'YELLOW' | 'GREEN' | 'ORANGE' | 'RED';
-
-const INDICATOR_ORDER: IndicatorColor[] = ['WHITE', 'YELLOW', 'GREEN', 'ORANGE', 'RED'];
-
-const INDICATOR_DOT: Record<IndicatorColor, string> = {
-  WHITE: 'bg-white border-gray-300',
-  YELLOW: 'bg-yellow-400 border-yellow-500',
-  GREEN: 'bg-green-500 border-green-600',
-  ORANGE: 'bg-orange-400 border-orange-500',
-  RED: 'bg-red-500 border-red-600',
-};
-
-const INDICATOR_LABELS: Record<IndicatorColor, string> = {
-  WHITE: 'Défaut',
-  YELLOW: 'Mandat signé',
-  GREEN: 'Immersion en cours',
-  ORANGE: 'À surveiller',
-  RED: 'Urgent',
-};
-
-/** Couleur automatique : immersion en cours → vert, mandat signé → jaune, sinon blanc. */
-function autoIndicatorColor(status?: string | null, hasImmersion = false): IndicatorColor {
-  if (hasImmersion) return 'GREEN';
-  if (status === 'SIGNE') return 'YELLOW';
-  return 'WHITE';
-}
-
-/**
- * Pastille de suivi devant le nom de l'entreprise. Affiche la couleur manuelle
- * posée, sinon la couleur automatique dérivée. Un clic ouvre la palette de
- * choix (5 couleurs + retour à l'automatique), partagée avec toute l'équipe.
- */
-function CompanyIndicatorDot({
-  analysisId,
-  status,
-  serverIndicator,
-  hasImmersion,
-}: {
-  analysisId: string;
-  status?: string | null;
-  serverIndicator?: string | null;
-  hasImmersion: boolean;
-}) {
-  const { updateIndicator } = useUpdateNeedsAnalysisIndicator();
-  // `undefined` = suit la valeur serveur ; sinon valeur optimiste en attente.
-  const [override, setOverride] = useState<IndicatorColor | null | undefined>(undefined);
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [saveError, setSaveError] = useState(false);
-
-  const server = (serverIndicator as IndicatorColor | null) ?? null;
-  // Pas d'effet de resynchronisation : le parent remonte ce composant via
-  // `key` quand la valeur serveur change (refetch, collègue), ce qui
-  // réinitialise l'optimiste sans setState dans un effet.
-
-  const manual = override !== undefined ? override : server;
-  const auto = autoIndicatorColor(status, hasImmersion);
-  const effective = manual ?? auto;
-
-  useEffect(() => {
-    if (!menuPos) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuPos(null); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuPos]);
-
-  const choose = (color: IndicatorColor | null) => {
-    setMenuPos(null);
-    setOverride(color);
-    setSaveError(false);
-    updateIndicator(analysisId, color).then((res) => {
-      if (res.error) {
-        setOverride(undefined);
-        setSaveError(true);
-      }
-    });
-  };
-
-  const openMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    setMenuPos({
-      top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 330)),
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 248)),
-    });
-  };
-
-  const hint = `${INDICATOR_LABELS[effective]}${manual ? ' (manuel)' : ' (automatique)'} — cliquer pour changer${saveError ? ' — échec d’enregistrement, réessayez' : ''}`;
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={openMenu}
-        title={hint}
-        aria-label={`Pastille de suivi : ${hint}`}
-        className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 shadow-sm transition hover:scale-125 ${INDICATOR_DOT[effective]}${saveError ? ' outline-2 outline-offset-1 outline-red-500' : ''}`}
-      />
-      {menuPos && createPortal(
-        <>
-          <div className="fixed inset-0 z-[60] cursor-default" onClick={() => setMenuPos(null)} />
-          <div
-            role="menu"
-            aria-label="Choisir la pastille de suivi"
-            onClick={(e) => e.stopPropagation()}
-            style={{ top: menuPos.top, left: menuPos.left }}
-            className="fixed z-[61] w-60 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-2 shadow-xl"
-          >
-            <p className="px-2 pb-1 pt-1 text-xs font-bold text-[var(--ds-text)]">Pastille de suivi</p>
-            <p className="px-2 pb-2 text-[11px] text-[var(--ds-text-subtle)]">Manuelle — visible par toute l’équipe.</p>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => choose(null)}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--ds-surface-sunken)]"
-            >
-              <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 border-dashed border-gray-400 ${manual ? '' : 'ring-2 ring-blue ring-offset-1'}`} title="Automatique" />
-              <span className="min-w-0 flex-1">
-                <span className={`block font-semibold text-[var(--ds-text)] ${manual ? '' : 'underline underline-offset-2'}`}>Automatique</span>
-                <span className="block truncate text-[11px] text-[var(--ds-text-subtle)]">Actuellement : {INDICATOR_LABELS[auto]}</span>
-              </span>
-            </button>
-            {INDICATOR_ORDER.map((color) => (
-              <button
-                key={color}
-                type="button"
-                role="menuitem"
-                onClick={() => choose(color)}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--ds-surface-sunken)]"
-              >
-                <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${INDICATOR_DOT[color]} ${manual === color ? 'ring-2 ring-blue ring-offset-1' : ''}`} />
-                <span className={`min-w-0 flex-1 truncate text-[var(--ds-text-muted)] ${manual === color ? 'font-bold text-[var(--ds-text)] underline underline-offset-2' : ''}`}>
-                  {INDICATOR_LABELS[color]}
-                </span>
-              </button>
-            ))}
-            {saveError && (
-              <p className="px-2 pb-1 pt-1 text-[11px] font-medium text-[var(--ds-danger)]">Échec d’enregistrement — réessayez.</p>
-            )}
-          </div>
-        </>,
-        document.body,
-      )}
-    </>
-  );
-}
-
-/** `2025-03-14T10:00:00.000Z` → `2025-03-14` pour `<input type="date">`. Vide si absente/invalide. */
-function toDateInputValue(iso?: string | null): string {
-  if (!iso) return '';
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return '';
-  return new Date(iso).toISOString().slice(0, 10);
-}
-
-/**
- * Cellule texte éditable du suivi entreprise (colonnes « France Travail » /
- * « KOANN »). Enregistre au blur / Entrée, Échap annule. Le clic n'ouvre pas
- * le matching (stopPropagation).
- */
-function DirectoryTrackingCell({
-  analysisId,
-  field,
-  initialValue,
-  label,
-}: {
-  analysisId: string;
-  field: 'franceTravail' | 'koann';
-  initialValue?: string | null;
-  label: string;
-}) {
-  const { updateTracking } = useUpdateNeedsAnalysisTracking();
-  const [committed, setCommitted] = useState(initialValue ?? '');
-  const [draft, setDraft] = useState(initialValue ?? '');
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
-
-  const save = () => {
-    if (draft === committed || saving) return;
-    setSaving(true);
-    setSaveError(false);
-    updateTracking(analysisId, { [field]: draft.trim() ? draft.trim() : null }).then((res) => {
-      setSaving(false);
-      if (res.error) {
-        setDraft(committed);
-        setSaveError(true);
-      } else {
-        setCommitted(draft.trim());
-        setDraft(draft.trim());
-      }
-    });
-  };
-
-  return (
-    <input
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={save}
-      onClick={(e) => e.stopPropagation()}
-      onFocus={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-        if (e.key === 'Escape') {
-          setDraft(committed);
-          (e.target as HTMLInputElement).blur();
-        }
-      }}
-      placeholder="—"
-      aria-label={`${label} — ${analysisId}`}
-      title={saveError ? 'Échec d’enregistrement — réessayez' : label}
-      className={`w-28 rounded-md border bg-transparent px-1.5 py-1 text-xs text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-blue ${
-        saveError ? 'border-[var(--ds-danger)]' : 'border-[var(--ds-border)]'
-      }${saving ? ' opacity-60' : ''}`}
-    />
-  );
-}
-
-/**
- * Éditeur inline de la date d'activation. Affiche la date effective et
- * enregistre dès le choix (ou l'effacement → retour au repli création).
- */
-function DirectoryActivationCell({
-  analysisId,
-  lastActiveAt,
-  onSaved,
-}: {
-  analysisId: string;
-  lastActiveAt?: string | null;
-  onSaved: () => void;
-}) {
-  const { updateActivationDate } = useUpdateNeedsAnalysisActivationDate();
-  const [value, setValue] = useState(toDateInputValue(lastActiveAt));
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
-
-  const save = (next: string) => {
-    setValue(next);
-    setSaving(true);
-    setSaveError(false);
-    // Vide = efface la date manuelle ; sinon ISO minuit UTC.
-    const payload = next ? new Date(`${next}T00:00:00.000Z`).toISOString() : null;
-    updateActivationDate(analysisId, payload).then((res) => {
-      setSaving(false);
-      if (res.error) {
-        setValue(toDateInputValue(lastActiveAt));
-        setSaveError(true);
-      } else {
-        onSaved();
-      }
-    });
-  };
-
-  return (
-    <input
-      type="date"
-      value={value}
-      onChange={(e) => {
-        e.stopPropagation();
-        save(e.target.value);
-      }}
-      onClick={(e) => e.stopPropagation()}
-      onFocus={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-      aria-label={`Date d'activation — ${analysisId}`}
-      title={saveError ? 'Échec d’enregistrement — réessayez' : "Date d'activation (modifiable)"}
-      className={`rounded-md border bg-transparent px-1.5 py-1 text-xs text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-blue ${
-        saveError ? 'border-[var(--ds-danger)]' : 'border-[var(--ds-border)]'
-      }${saving ? ' opacity-60' : ''}`}
-    />
-  );
-}
-
-function CompanyDirectoryModal({ onClose }: { onClose: () => void }) {
+function ImmersingCandidatesModal({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
-  const { items, pageInfo, loading, error, refetch } = useNeedsAnalysesPage(DIRECTORY_PAGE_SIZE);
-  // Candidats en immersion par analyse de besoin (Oui/Non + noms).
-  // Source 1 : offres liées (statut IMMERSING côté matching).
-  // Source 2 : fiches candidats en immersion rattachées via immersionCompanyId.
-  const [immersionByAnalysis, setImmersionByAnalysis] = useState<Record<string, string[]>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadImmersions = async () => {
-      try {
-        const [offersResult, candidatesResult] = await Promise.all([
-          offerGraphqlClient.query(GET_OFFERS_IMMERSION_MAP, {}).toPromise(),
-          candidateGraphqlClient.query(GET_IMMERSING_CANDIDATES_MAP, { first: 500 }).toPromise(),
-        ]);
-        if (cancelled) return;
-        const byAnalysis = new Map<string, Map<string, string>>();
-        const addName = (analysisId: string | null | undefined, id: string | null | undefined, fullName: string | null | undefined) => {
-          if (!analysisId || !fullName) return;
-          const names = byAnalysis.get(analysisId) ?? new Map<string, string>();
-          if (id) {
-            if (!names.has(id)) names.set(id, fullName);
-          } else if (![...names.values()].includes(fullName)) {
-            names.set(fullName, fullName);
-          }
-          byAnalysis.set(analysisId, names);
-        };
-        const offers = (offersResult.data?.offers ?? []) as {
-          needsAnalysisId?: string | null;
-          proposedCandidate?: { id?: string | null; fullName?: string | null; status?: string | null }[] | null;
-          matchedCandidate?: { id?: string | null; fullName?: string | null; status?: string | null }[] | null;
-        }[];
-        for (const offer of offers) {
-          const all = [...(offer.proposedCandidate ?? []), ...(offer.matchedCandidate ?? [])];
-          for (const c of all) {
-            if (c.status === 'IMMERSING') addName(offer.needsAnalysisId, c.id, c.fullName);
-          }
-        }
-        // Index des AB par identifiant d'entreprise MySQL pour le rattachement direct.
-        const analysisIdsByCompanyId = new Map<number, string[]>();
-        const analysisIdsByCompanyName = new Map<string, string[]>();
-        for (const item of items) {
-          const companyId = item.companyInfos?.id;
-          if (companyId != null) {
-            const list = analysisIdsByCompanyId.get(companyId) ?? [];
-            list.push(item.id);
-            analysisIdsByCompanyId.set(companyId, list);
-          }
-          const name = item.companyInfos?.name?.trim().toLowerCase();
-          if (name) {
-            const list = analysisIdsByCompanyName.get(name) ?? [];
-            list.push(item.id);
-            analysisIdsByCompanyName.set(name, list);
-          }
-        }
-        const edges = (candidatesResult.data?.candidatesPage?.edges ?? []) as {
-          node: {
-            id: string;
-            immersionCompanyId?: number | null;
-            immersionCompanyName?: string | null;
-            identity?: { fullName?: string | null } | null;
-          };
-        }[];
-        for (const { node } of edges) {
-          const fullName = node.identity?.fullName ?? null;
-          if (!fullName) continue;
-          if (node.immersionCompanyId != null) {
-            for (const analysisId of analysisIdsByCompanyId.get(node.immersionCompanyId) ?? []) {
-              addName(analysisId, node.id, fullName);
-            }
-          }
-          // Repli sur le nom (snapshot) quand l'ID est absent.
-          if (node.immersionCompanyName?.trim()) {
-            const key = node.immersionCompanyName.trim().toLowerCase();
-            for (const analysisId of analysisIdsByCompanyName.get(key) ?? []) {
-              addName(analysisId, node.id, fullName);
-            }
-          }
-        }
-        const merged: Record<string, string[]> = {};
-        for (const [analysisId, names] of byAnalysis) {
-          merged[analysisId] = [...names.values()].sort((a, b) => a.localeCompare(b, 'fr'));
-        }
-        setImmersionByAnalysis(merged);
-      } catch {
-        if (!cancelled) setImmersionByAnalysis({});
-      }
-    };
-    void loadImmersions();
-    return () => { cancelled = true; };
-  }, [items]);
-
-
-  const [selectedTps, setSelectedTps] = useState<Set<string>>(new Set());
-  const [selectedStatuses, setSelectedStatuses] = useState<Set<string>>(new Set());
-  const [selectedZone, setSelectedZone] = useState<SecteurKey | null>(null);
-  const [selectedActivities, setSelectedActivities] = useState<Set<string>>(new Set());
-  const [minDate, setMinDate] = useState('');
-  const [maxDate, setMaxDate] = useState('');
-  const [historyByAnalysis, setHistoryByAnalysis] = useState<Record<string, DirectoryHistoryState>>({});
-
-  const toggleTp = (tp: string) =>
-    setSelectedTps((prev) => {
-      const next = new Set(prev);
-      if (next.has(tp)) next.delete(tp);
-      else next.add(tp);
-      return next;
-    });
-  const toggleStatus = (s: string) =>
-    setSelectedStatuses((prev) => {
-      const next = new Set(prev);
-      if (next.has(s)) next.delete(s);
-      else next.add(s);
-      return next;
-    });
-  const toggleActivity = (s: string) =>
-    setSelectedActivities((prev) => {
-      const next = new Set(prev);
-      if (next.has(s)) next.delete(s);
-      else next.add(s);
-      return next;
-    });
-  const hasActiveFilters = selectedTps.size > 0 || selectedStatuses.size > 0 || selectedZone !== null || selectedActivities.size > 0 || minDate !== '' || maxDate !== '';
-  const resetFilters = () => {
-    setSelectedTps(new Set());
-    setSelectedStatuses(new Set());
-    setSelectedZone(null);
-    setSelectedActivities(new Set());
-    setMinDate('');
-    setMaxDate('');
-  };
-
-  const loadHistory = async (analysisId: string) => {
-    try {
-      const offersResult = await offerGraphqlClient
-        .query(OFFERS_BY_NEEDS_ANALYSIS, { needsAnalysisId: analysisId })
-        .toPromise();
-      if (offersResult.error) throw new Error(offersResult.error.message);
-      const offers = (offersResult.data?.offersByNeedsAnalysis ?? []) as {
-        id: string;
-        title?: string | null;
-      }[];
-      const latestByOffer: Record<string, DirectoryHistoryEntry | null> = {};
-      await Promise.all(
-        offers.map(async (offer) => {
-          const historyResult = await offerGraphqlClient
-            .query(GET_OFFER_HISTORY, { offerId: offer.id })
-            .toPromise();
-          if (historyResult.error) throw new Error(historyResult.error.message);
-          const entries = (historyResult.data?.offerHistory ?? []) as DirectoryHistoryEntry[];
-          // Dernière note manuelle : on ignore les entrées système/auto
-          // (firstName/lastName/ownerEmail à null côté backend).
-          latestByOffer[offer.id] = entries.find((e) => e.ownerEmail || e.firstName || e.lastName) ?? null;
-        }),
-      );
-      setHistoryByAnalysis((prev) => ({
-        ...prev,
-        [analysisId]: {
-          ...(prev[analysisId] ?? freshHistoryState()),
-          expanded: true,
-          loaded: true,
-          loading: false,
-          error: null,
-          offers,
-          selectedOfferId: offers[0]?.id ?? null,
-          latestByOffer,
-          textOpen: false,
-        },
-      }));
-    } catch (err) {
-      setHistoryByAnalysis((prev) => ({
-        ...prev,
-        [analysisId]: {
-          ...(prev[analysisId] ?? freshHistoryState()),
-          expanded: true,
-          loading: false,
-          error: err instanceof Error ? err.message : 'Erreur de chargement',
-        },
-      }));
-    }
-  };
-
-  const toggleHistory = (analysisId: string) => {
-    const current = historyByAnalysis[analysisId] ?? freshHistoryState();
-    if (current.expanded) {
-      setHistoryByAnalysis((prev) => ({ ...prev, [analysisId]: { ...current, expanded: false } }));
-      return;
-    }
-    setHistoryByAnalysis((prev) => ({
-      ...prev,
-      [analysisId]: { ...current, expanded: true, loading: !current.loaded, error: null },
-    }));
-    if (!current.loaded) void loadHistory(analysisId);
-  };
+  const { candidates, totalCount, loading, error, refetch } = useCandidatesPage(
+    IMMERSING_PAGE_SIZE,
+    undefined,
+    undefined,
+    { status: CandidateStatus.IMMERSING },
+  );
 
   const rows = useMemo(() => {
-    const order = new Map(TP_ORDER.map((tp, i) => [tp, i]));
-    const minTime = minDate ? new Date(`${minDate}T00:00:00`).getTime() : null;
-    const maxTime = maxDate ? new Date(`${maxDate}T23:59:59.999`).getTime() : null;
-    return [...items]
-      .filter((a) => {
-        if (selectedTps.size > 0) {
-          const tps = analysisTps(a);
-          if (!tps.some((t) => selectedTps.has(t))) return false;
-        }
-        if (selectedStatuses.size > 0 && !selectedStatuses.has(effectiveAbStatus(a))) return false;
-        if (selectedZone !== null && a.companyInfos?.sector !== selectedZone) return false;
-        if (selectedActivities.size > 0) {
-          const activities = a.companyInfos?.activities ?? [];
-          if (!activities.some((act) => selectedActivities.has(act))) return false;
-        }
-        if (minTime != null || maxTime != null) {
-          const activated = activationDateOf(a) ? new Date(activationDateOf(a) as string).getTime() : Number.NaN;
-          if (Number.isNaN(activated)) return false;
-          if (minTime != null && activated < minTime) return false;
-          if (maxTime != null && activated > maxTime) return false;
-        }
-        return true;
-      })
-      .map((a) => ({ analysis: a, tp: primaryTp(a) }))
-      .sort((x, y) => {
-        const ox = x.tp != null ? (order.get(x.tp) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
-        const oy = y.tp != null ? (order.get(y.tp) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
-        if (ox !== oy) return ox - oy;
-        const dx = activationDateOf(x.analysis) ? new Date(activationDateOf(x.analysis) as string).getTime() : Number.MAX_SAFE_INTEGER;
-        const dy = activationDateOf(y.analysis) ? new Date(activationDateOf(y.analysis) as string).getTime() : Number.MAX_SAFE_INTEGER;
-        return dx - dy;
-      });
-  }, [items, selectedTps, selectedStatuses, selectedZone, selectedActivities, minDate, maxDate]);
+    const timeOf = (iso?: string) => {
+      if (!iso) return Number.MAX_SAFE_INTEGER;
+      const t = new Date(iso).getTime();
+      return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
+    };
+    return [...candidates].sort((a, b) => {
+      const diff = timeOf(a.immersion_end_date) - timeOf(b.immersion_end_date);
+      if (diff !== 0) return diff;
+      const startDiff = timeOf(a.immersion_start_date) - timeOf(b.immersion_start_date);
+      if (startDiff !== 0) return startDiff;
+      return (a.identity.full_name ?? '').localeCompare(b.identity.full_name ?? '', 'fr');
+    });
+  }, [candidates]);
 
-  const renderHistoryCell = (analysis: NeedsAnalysis) => {
-    const state = historyByAnalysis[analysis.id] ?? freshHistoryState();
-
-    if (!state.expanded) {
-      return (
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); toggleHistory(analysis.id); }}
-          className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-surface-sunken)] px-2.5 py-1 text-xs font-semibold text-[var(--ds-text-muted)] transition hover:bg-[var(--ds-surface-sunken)]"
-        >
-          Historique <IconChevronDown width={12} height={12} />
-        </button>
-      );
-    }
-
-    const selectedEntry = state.selectedOfferId ? (state.latestByOffer[state.selectedOfferId] ?? null) : null;
-
-    return (
-      <div className="min-w-52 max-w-72 space-y-1.5">
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); toggleHistory(analysis.id); }}
-          className="inline-flex items-center gap-1 text-xs font-semibold text-blue hover:underline"
-        >
-          Masquer <IconChevronDown width={12} height={12} className="rotate-180" />
-        </button>
-        {state.loading ? (
-          <p className="flex items-center gap-1.5 text-xs text-[var(--ds-text-subtle)]">
-            <IconLoader width={12} height={12} className="animate-spin" /> Chargement…
-          </p>
-        ) : state.error ? (
-          <div className="space-y-1">
-            <p className="text-xs text-[var(--ds-danger)]">Erreur de chargement.</p>
-            <button
-              type="button"
-              onClick={(e) => { e.stopPropagation(); void loadHistory(analysis.id); }}
-              className="text-xs font-semibold text-blue hover:underline"
-            >
-              Réessayer
-            </button>
-          </div>
-        ) : state.offers.length === 0 ? (
-          <p className="text-xs text-[var(--ds-text-subtle)]">Aucune offre — pas d'historique.</p>
-        ) : (
-          <>
-            {state.offers.length > 1 && (
-              <select
-                value={state.selectedOfferId ?? ''}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => {
-                  e.stopPropagation();
-                  const selectedOfferId = e.target.value;
-                  setHistoryByAnalysis((prev) => ({
-                    ...prev,
-                    [analysis.id]: { ...(prev[analysis.id] ?? freshHistoryState()), selectedOfferId, textOpen: false },
-                  }));
-                }}
-                className="w-full rounded-md border border-[var(--ds-border)] px-1.5 py-1 text-xs text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-blue"
-                aria-label="Choisir l'offre dont voir l'historique"
-              >
-                {state.offers.map((offer, i) => (
-                  <option key={offer.id} value={offer.id}>
-                    {offer.title ? `#${i + 1} · ${offer.title}` : `Offre #${i + 1}`}
-                  </option>
-                ))}
-              </select>
-            )}
-            {selectedEntry ? (
-              <div className="space-y-0.5">
-                <p className="text-[11px] font-medium text-[var(--ds-text-subtle)]">
-                  {historyAuthor(selectedEntry)} · {formatDirectoryDate(selectedEntry.createdAt)}
-                </p>
-                <p className={`text-xs text-[var(--ds-text-muted)] ${state.textOpen ? '' : 'line-clamp-2'}`}>
-                  {selectedEntry.text}
-                </p>
-                {selectedEntry.text.length > 120 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setHistoryByAnalysis((prev) => ({
-                        ...prev,
-                        [analysis.id]: { ...(prev[analysis.id] ?? freshHistoryState()), textOpen: !state.textOpen },
-                      }));
-                    }}
-                    className="text-xs font-semibold text-blue hover:underline"
-                  >
-                    {state.textOpen ? 'Voir moins' : 'Voir plus'}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--ds-text-subtle)]">Aucune note manuelle pour cette offre.</p>
-            )}
-          </>
-        )}
-      </div>
-    );
-  };
+  const endingSoonCount = useMemo(
+    () => candidates.filter((c) => {
+      const days = daysUntil(c.immersion_end_date);
+      return days !== null && days >= 0 && days <= 7;
+    }).length,
+    [candidates],
+  );
+  const finishedCount = useMemo(
+    () => candidates.filter((c) => {
+      const days = daysUntil(c.immersion_end_date);
+      return days !== null && days < 0;
+    }).length,
+    [candidates],
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Liste des entreprises">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Candidats en immersion">
       <button type="button" aria-label="Fermer" onClick={onClose} className="absolute inset-0 cursor-default bg-black/40" />
-      <div className="relative flex max-h-[85vh] w-full max-w-7xl flex-col overflow-hidden rounded-xl bg-[var(--ds-surface)] shadow-xl">
+      <div className="relative flex max-h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl bg-[var(--ds-surface)] shadow-xl">
         <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border)] px-5 py-4">
           <div>
-            <h2 className="text-base font-bold text-[var(--ds-text)]">Entreprises</h2>
+            <h2 className="text-base font-bold text-[var(--ds-text)]">Candidats en immersion</h2>
             <p className="text-xs text-[var(--ds-text-subtle)]">
-              Triées par TP puis par date d'activation · {rows.length} entreprise{rows.length > 1 ? 's' : ''}
-              {hasActiveFilters && items.length > 0 ? ` sur ${items.length}` : ''}
+              {rows.length} candidat{rows.length > 1 ? 's' : ''} en immersion
+              {endingSoonCount > 0 ? ` · ${endingSoonCount} se terminant sous 7 jours` : ''}
+              {finishedCount > 0 ? ` · ${finishedCount} terminée${finishedCount > 1 ? 's' : ''}` : ''}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] transition hover:bg-[var(--ds-surface-sunken)] hover:text-[var(--ds-text-muted)]"
-            title="Fermer"
-          >
-            <IconClose width={18} height={18} />
-          </button>
-        </div>
-
-        <div className="space-y-2 border-b border-[var(--ds-border)] px-5 py-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">TP :</span>
-            <ChipGroup
-              label="Filtrer par TP"
-              tone="accent"
-              selected={[...selectedTps]}
-              onToggle={toggleTp}
-              options={TP_ORDER.map((tp) => ({ value: tp, label: tp }))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Statut :</span>
-            <ChipGroup
-              label="Filtrer par statut"
-              tone="accent"
-              selected={[...selectedStatuses]}
-              onToggle={toggleStatus}
-              options={DIRECTORY_STATUSES.map((s) => ({ value: s, label: DIRECTORY_STATUS_LABELS[s] }))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Zone :</span>
-            <ChipGroup
-              label="Filtrer par zone"
-              tone="accent"
-              allLabel="Toutes"
-              selected={selectedZone ? [selectedZone] : []}
-              onSelectAll={() => setSelectedZone(null)}
-              onToggle={(zone) => setSelectedZone((prev) => (prev === zone ? null : zone))}
-              options={SECTEUR_KEYS.map((zone) => ({ value: zone, label: SECTEUR_LABELS[zone] }))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Secteur d'activité :</span>
-            <ChipGroup
-              label="Filtrer par secteur d'activité"
-              tone="accent"
-              selected={[...selectedActivities]}
-              onToggle={toggleActivity}
-              options={DIRECTORY_ACTIVITY_SECTORS.map((sector) => ({ value: sector, label: formatEnumLabel(sector) }))}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Activée entre :</span>
-            <input
-              type="date"
-              value={minDate}
-              max={maxDate || undefined}
-              onChange={(e) => setMinDate(e.target.value)}
-              className="rounded-md border border-[var(--ds-border)] px-2 py-1 text-xs text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-blue"
-              aria-label="Date d'activation minimale"
-            />
-            <span className="text-xs text-[var(--ds-text-subtle)]">et</span>
-            <input
-              type="date"
-              value={maxDate}
-              min={minDate || undefined}
-              onChange={(e) => setMaxDate(e.target.value)}
-              className="rounded-md border border-[var(--ds-border)] px-2 py-1 text-xs text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-blue"
-              aria-label="Date d'activation maximale"
-            />
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="ml-auto rounded-full border border-[var(--ds-border)] px-2.5 py-1 text-xs font-medium text-[var(--ds-text-muted)] transition hover:border-[var(--ds-border-strong)] hover:text-[var(--ds-text)]"
-              >
-                Réinitialiser
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Pastille :</span>
-            {INDICATOR_ORDER.map((color) => (
-              <span key={color} className="inline-flex items-center gap-1 text-[11px] text-[var(--ds-text-subtle)]">
-                <span className={`inline-block h-2.5 w-2.5 rounded-full border ${INDICATOR_DOT[color]}`} />
-                {INDICATOR_LABELS[color]}
-              </span>
-            ))}
-            <span className="text-[11px] text-[var(--ds-text-subtle)]">— cliquez sur la pastille d’une entreprise pour changer sa couleur.</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => refetch()}
+              disabled={loading}
+              title="Actualiser la liste des candidats en immersion"
+              aria-label="Actualiser la liste des candidats en immersion"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ds-border)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ds-text-muted)] transition hover:bg-[var(--ds-surface-sunken)] hover:text-[var(--ds-text)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <IconRefresh width={14} height={14} className={loading ? 'animate-spin' : ''} />
+              Actualiser
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] transition hover:bg-[var(--ds-surface-sunken)] hover:text-[var(--ds-text-muted)]"
+              title="Fermer"
+            >
+              <IconClose width={18} height={18} />
+            </button>
           </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {loading && rows.length === 0 ? (
             <div className="flex h-48 items-center justify-center gap-2 text-sm text-[var(--ds-text-subtle)]">
-              <IconLoader width={18} height={18} className="animate-spin text-blue" /> Chargement des entreprises…
+              <IconLoader width={18} height={18} className="animate-spin text-blue" /> Chargement des candidats…
             </div>
-          ) : error ? (
+          ) : error && rows.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center gap-3 text-sm text-[var(--ds-danger)]">
-              <p className="font-medium">Erreur de chargement des entreprises</p>
+              <p className="font-medium">Erreur de chargement des candidats</p>
               <button
                 onClick={() => refetch()}
                 className="flex items-center gap-2 rounded-md bg-blue px-4 py-2 text-sm font-medium text-white"
@@ -1180,7 +466,7 @@ function CompanyDirectoryModal({ onClose }: { onClose: () => void }) {
             </div>
           ) : rows.length === 0 ? (
             <p className="py-12 text-center text-sm text-[var(--ds-text-subtle)]">
-              {hasActiveFilters ? 'Aucune entreprise ne correspond aux filtres.' : 'Aucune entreprise.'}
+              Aucun candidat en immersion.
             </p>
           ) : (
             <>
@@ -1188,104 +474,38 @@ function CompanyDirectoryModal({ onClose }: { onClose: () => void }) {
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[var(--ds-surface-sunken)] text-xs uppercase tracking-wide text-[var(--ds-text-subtle)]">
                     <tr>
+                      <th className="px-4 py-2.5 font-semibold">Candidat</th>
                       <th className="px-4 py-2.5 font-semibold">Entreprise</th>
-                      <th className="px-4 py-2.5 font-semibold">TP</th>
-                      <th className="px-4 py-2.5 font-semibold">Localisation</th>
-                      <th className="px-4 py-2.5 font-semibold">Commercial</th>
-                      <th className="px-4 py-2.5 font-semibold">Immersion</th>
-                      <th className="px-4 py-2.5 font-semibold">Date d'activation</th>
-                      <th className="px-4 py-2.5 font-semibold">France Travail</th>
-                      <th className="px-4 py-2.5 font-semibold">KOANN</th>
-                      <th className="px-4 py-2.5 font-semibold">Statut</th>
-                      <th className="px-4 py-2.5 font-semibold">Historique</th>
+                      <th className="px-4 py-2.5 font-semibold">Début</th>
+                      <th className="px-4 py-2.5 font-semibold">Fin</th>
+                      <th className="px-4 py-2.5 font-semibold">Convention</th>
+                      <th className="px-4 py-2.5 font-semibold">Statut immersion</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--ds-border)]">
-                    {rows.map(({ analysis, tp }) => {
-                      const immersingNames = immersionByAnalysis[analysis.id] ?? [];
-                      return (
+                    {rows.map((candidate) => (
                       <tr
-                        key={analysis.id}
-                        onClick={() => navigate(`/rh/matching?needsAnalysis=${analysis.id}`)}
+                        key={candidate._id}
+                        onClick={() => navigate(`/rh/candidats/${candidate._id}`)}
                         className="cursor-pointer transition hover:bg-[var(--ds-surface-sunken)]"
-                        title="Ouvrir le matching"
+                        title="Ouvrir la fiche candidat"
                       >
-                        <td className="px-4 py-2.5 font-medium text-[var(--ds-text)]">
-                          <span className="flex items-center gap-2">
-                            <CompanyIndicatorDot
-                              key={`${analysis.id}:${analysis.companyIndicator ?? 'auto'}`}
-                              analysisId={analysis.id}
-                              status={analysis.status}
-                              serverIndicator={analysis.companyIndicator}
-                              hasImmersion={immersingNames.length > 0}
-                            />
-                            <span>{analysis.companyInfos?.name ?? '—'}</span>
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 text-[var(--ds-text-muted)]">{tp ?? '—'}</td>
-                        <td className="max-w-48 px-4 py-2.5 text-[var(--ds-text-muted)]" title={formatLocalisationCell(analysis)}>
-                          <span className="line-clamp-2">{formatLocalisationCell(analysis)}</span>
-                        </td>
-                        <td className="max-w-48 truncate px-4 py-2.5 text-[var(--ds-text-muted)]" title={commercialLabel(analysis)}>
-                          {commercialLabel(analysis)}
-                        </td>
+                        <td className="px-4 py-2.5 font-medium text-[var(--ds-text)]">{candidate.identity.full_name}</td>
+                        <td className="px-4 py-2.5 text-[var(--ds-text-muted)]">{candidate.immersion_company_name ?? '—'}</td>
+                        <td className="px-4 py-2.5 whitespace-nowrap text-[var(--ds-text-muted)]">{formatDirectoryDate(candidate.immersion_start_date)}</td>
+                        <td className="px-4 py-2.5 whitespace-nowrap text-[var(--ds-text-muted)]">{formatDirectoryDate(candidate.immersion_end_date)}</td>
+                        <td className="px-4 py-2.5 text-[var(--ds-text-muted)]">{candidate.immersion_convention_number ?? '—'}</td>
                         <td className="px-4 py-2.5">
-                          {immersingNames.length > 0 ? (
-                            <span title={immersingNames.join(', ')}>
-                              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-success)] ring-1 ring-inset ring-[var(--ds-success)]">
-                                Oui
-                              </span>
-                              <span className="ml-1.5 line-clamp-2 max-w-40 text-xs text-[var(--ds-text-muted)]">
-                                {immersingNames.join(', ')}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-surface-sunken)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ds-text-muted)] ring-1 ring-inset ring-[var(--ds-border)]">
-                              Non
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 whitespace-nowrap text-[var(--ds-text-muted)]" title={`Activée le ${formatDirectoryDate(activationDateOf(analysis))}`}>
-                          <DirectoryActivationCell
-                            key={`${analysis.id}:${analysis.lastActiveAt ?? 'none'}`}
-                            analysisId={analysis.id}
-                            lastActiveAt={analysis.lastActiveAt}
-                            onSaved={() => refetch()}
-                          />
-                        </td>
-                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                          <DirectoryTrackingCell
-                            key={`${analysis.id}:ft:${analysis.franceTravail ?? ''}`}
-                            analysisId={analysis.id}
-                            field="franceTravail"
-                            initialValue={analysis.franceTravail}
-                            label="France Travail"
-                          />
-                        </td>
-                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                          <DirectoryTrackingCell
-                            key={`${analysis.id}:ko:${analysis.koann ?? ''}`}
-                            analysisId={analysis.id}
-                            field="koann"
-                            initialValue={analysis.koann}
-                            label="KOANN"
-                          />
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <AbActiveBadge status={analysis.abStatus} />
-                        </td>
-                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                          {renderHistoryCell(analysis)}
+                          <ImmersionStatusBadge immersionEndDate={candidate.immersion_end_date} />
                         </td>
                       </tr>
-                      );
-                    })}
+                    ))}
                   </tbody>
                 </table>
               </div>
-              {pageInfo?.hasNextPage && (
+              {totalCount > IMMERSING_PAGE_SIZE && (
                 <p className="mt-3 text-xs text-[var(--ds-text-subtle)]">
-                  Liste limitée aux {DIRECTORY_PAGE_SIZE} premières analyses — affinez la recherche depuis la page Matching.
+                  Liste limitée aux {IMMERSING_PAGE_SIZE} premiers candidats — affinez la recherche depuis la page Candidats.
                 </p>
               )}
             </>
@@ -1316,6 +536,7 @@ export default function DashboardRH() {
   const { stats, loading, error, refetch } = useCandidateStats(sectorArray);
   const [showCompanies, setShowCompanies] = useState(false);
   const [showContracted, setShowContracted] = useState(false);
+  const [showImmersing, setShowImmersing] = useState(false);
 
   const toggleSector = (s: string) =>
     setSelectedSectors((prev) => {
@@ -1454,7 +675,7 @@ export default function DashboardRH() {
         <KpiCard icon={IconUsers} label="Total candidats" value={stats?.total ?? 0} accent={COLORS.blue} />
         <KpiCard icon={IconSignature} label="En contrat" value={contracted} accent={COLORS.success} onClick={() => setShowContracted(true)} />
         <KpiCard icon={IconSearch} label="En recherche" value={seeking} accent={COLORS.blue} />
-        <KpiCard icon={IconJob} label="En immersion" value={immersing} accent={COLORS.pink} />
+        <KpiCard icon={IconJob} label="En immersion" value={immersing} accent={COLORS.pink} onClick={() => setShowImmersing(true)} />
       </div>
 
       {/* Répartition par statut + par TP */}
@@ -1553,8 +774,9 @@ export default function DashboardRH() {
         </ChartCard>
       )}
 
-      {showCompanies && <CompanyDirectoryModal onClose={() => setShowCompanies(false)} />}
+      {showCompanies && <CompanyDirectory onClose={() => setShowCompanies(false)} />}
       {showContracted && <ContractedCandidatesModal onClose={() => setShowContracted(false)} />}
+      {showImmersing && <ImmersingCandidatesModal onClose={() => setShowImmersing(false)} />}
     </div>
   );
 }

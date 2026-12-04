@@ -26,6 +26,7 @@ import { offerTpCodes, positionTpToGql } from './mappers/offer.mapper';
 import { toScheduleSlotGql } from './mappers/needsAnalysis.mapper';
 import { buildMatchingLink } from '../utils/matchingLink';
 import { offerZones, communesForZones, ZONE_TO_TRAINING_SITE } from '../utils/zone';
+import { activitySectorFilter } from '../utils/activitySector';
 import type { Zone } from './mappers/abToOffer';
 
 // Statuts d'un candidat déjà transmis à l'entreprise (vue « proposés »).
@@ -35,6 +36,14 @@ const PROPOSED_STATUSES = [
     MatchedCandidateStatus.CONTRACT,
     MatchedCandidateStatus.INTERVIEW,
     MatchedCandidateStatus.IMMERSING,
+];
+
+// Statuts d'une offre réellement proposée au candidat : proposition envoyée
+// (réponse en attente), puis réponse oui (ACCEPTED) ou non (DECLINED).
+const MATCH_PROPOSITION_STATUSES = [
+    MatchedCandidateStatus.PRE_SELECTED_MAIL_SEND,
+    MatchedCandidateStatus.ACCEPTED,
+    MatchedCandidateStatus.DECLINED,
 ];
 
 const INTERVIEW_CONCLUSION_TO_CANDIDATE_STATUS: Record<InterviewConclusion, CandidateStatus> = {
@@ -67,7 +76,12 @@ function matchingCandidateToGql(
     mc: MatchingCandidate,
     cvById?: Record<string, boolean>,
     isRuptureById?: Record<string, boolean>,
+    descriptionStateById?: Record<string, { description?: string; locked?: boolean }>,
 ): object {
+    // La fiche candidat est la source de vérité : description et verrou sont
+    // relus en direct pour ne pas afficher un snapshot périmé dans la modale
+    // de proposition (qui écrit désormais dans la fiche).
+    const descriptionState = descriptionStateById?.[mc.id ?? ''];
     return {
         id: mc.id,
         fullName: mc.full_name,
@@ -78,7 +92,8 @@ function matchingCandidateToGql(
         phone: mc.phone,
         status: mc.status,
         description: mc.description,
-        identityDescription: mc.identity_description,
+        identityDescription: descriptionState?.description ?? mc.identity_description,
+        descriptionLocked: descriptionState?.locked ?? mc.description_locked ?? false,
         comment: mc.comment,
         cvWebview: mc.cv_webview,
         hasCv: cvById?.[mc.id ?? ''] ?? Boolean(mc.has_cv),
@@ -97,9 +112,10 @@ function proposedCandidateToGql(
     pc: MatchingCandidate,
     cvById?: Record<string, boolean>,
     isRuptureById?: Record<string, boolean>,
+    descriptionStateById?: Record<string, { description?: string; locked?: boolean }>,
 ): object {
     return {
-        ...matchingCandidateToGql(pc, cvById, isRuptureById),
+        ...matchingCandidateToGql(pc, cvById, isRuptureById, descriptionStateById),
         description: pc.description,
         comment: pc.comment,
         interviewLocation: pc.interview_location,
@@ -117,6 +133,7 @@ function toGql(
     suggestedCandidates?: MatchingCandidate[],
     cvById?: Record<string, boolean>,
     isRuptureById?: Record<string, boolean>,
+    descriptionStateById?: Record<string, { description?: string; locked?: boolean }>,
 ): object {
     const ageMin = offer.criteria?.age_min;
     const ageMax = offer.criteria?.age_max;
@@ -134,14 +151,19 @@ function toGql(
         hasVehicle: offer.criteria?.has_vehicle ?? false,
         professionalExperience: offer.criteria?.experience_required ?? false,
         status: offer.matching?.status ?? OfferStatus.NOT_MATCHED,
+        isActive: offer.is_active ?? null,
         localisation: offer.localisation,
         sector: null,
         matched: false,
-        matchedCandidate: candidates.map((mc) => matchingCandidateToGql(mc, cvById, isRuptureById)),
-        suggestedCandidates: suggestedCandidates?.map((mc) => matchingCandidateToGql(mc, cvById, isRuptureById)),
+        matchedCandidate: candidates.map((mc) =>
+            matchingCandidateToGql(mc, cvById, isRuptureById, descriptionStateById),
+        ),
+        suggestedCandidates: suggestedCandidates?.map((mc) =>
+            matchingCandidateToGql(mc, cvById, isRuptureById, descriptionStateById),
+        ),
         proposedCandidate: candidates
             .filter((c) => c.status && PROPOSED_STATUSES.includes(c.status))
-            .map((pc) => proposedCandidateToGql(pc, cvById, isRuptureById)),
+            .map((pc) => proposedCandidateToGql(pc, cvById, isRuptureById, descriptionStateById)),
         interviewSlots: offer.matching?.interview_slots,
         interviewLocation: offer.matching?.interview_location,
         salerInfo: offer.saler_info,
@@ -186,6 +208,7 @@ function candidateToMatchingCandidate(c: Candidate): MatchingCandidate {
         sex: c.identity.sex as Sex,
         status: MatchedCandidateStatus.PRE_SELECTED,
         identity_description: c.identity.description,
+        description_locked: c.identity.description_locked === true,
         has_cv: Boolean(c.cv_link),
         is_rupture: c.status === CandidateStatus.CANCELLED,
     };
@@ -269,7 +292,16 @@ export class OfferService {
         const offer = await this.offerRepository.findById(id);
         if (!offer) return null;
 
-        const buildFilter = async (includeSectors: boolean): Promise<Record<string, any>> => {
+        const offerActivities = offer.company_infos?.activities ?? [];
+        const sectorFilter = activitySectorFilter(offerActivities);
+        // Dès qu'un secteur référencé est porté par l'offre, le filtre est
+        // appliqué sans repli : un candidat qui n'a pas coché ce secteur n'est
+        // jamais proposé (même si aucun candidat ne le souhaite). Seuls les
+        // secteurs entièrement libres (saisis à la main dans l'AB, inconnus du
+        // référentiel candidat) ne peuvent pas être comparés et sont ignorés.
+        const sectorRelaxed = offerActivities.length > 0 && sectorFilter.keys.length === 0;
+
+        const buildFilter = async (): Promise<Record<string, any>> => {
             const baseFilter: Record<string, any> = {};
             // Un candidat en rupture a justement besoin d'être rematché : il doit
             // pouvoir être suggéré au même titre qu'un candidat en recherche (#1010).
@@ -284,13 +316,11 @@ export class OfferService {
                 baseFilter['identity.age'] = { $gte: offer.criteria.age_min, $lte: offer.criteria.age_max };
             }
 
-            // Le secteur d'activité est un critère de matching relâchable : si les
-            // seuls secteurs portés par l'offre sont des secteurs libres (saisis à
-            // la main dans l'AB, donc inconnus du référentiel candidat), aucun
-            // candidat ne peut correspondre. Dans ce cas on relance la recherche
-            // sans ce critère plutôt que de renvoyer une liste vide.
-            if (includeSectors && offer.company_infos?.activities?.length) {
-                baseFilter['desired_sectors'] = { $in: offer.company_infos.activities };
+            // Secteurs effectivement souhaités par le candidat (positif, pas une
+            // simple absence d'exclusion). On interroge toutes les formes
+            // stockables (code enum et libellés historiques).
+            if (sectorFilter.mongoValues.length) {
+                baseFilter['desired_sectors'] = { $in: sectorFilter.mongoValues };
             }
 
             // Filtrage géographique : un candidat n'est suggéré que si sa zone
@@ -367,18 +397,13 @@ export class OfferService {
             return { $and: [baseFilter, ...geoClauses] };
         };
 
-        const hasSectors = Boolean(offer.company_infos?.activities?.length);
-        let sectorRelaxed = false;
-        let candidates = await this.candidateRepository.findByfilter(await buildFilter(true));
-
-        // Secteurs portés par l'offre mais sans aucun candidat correspondant
-        // (typiquement des secteurs libres non référencés) → on relâche le critère.
-        if (hasSectors && candidates.length === 0) {
-            candidates = await this.candidateRepository.findByfilter(await buildFilter(false));
-            sectorRelaxed = true;
-        }
-
-        const suggestedCandidates = candidates.map(candidateToMatchingCandidate);
+        const candidates = await this.candidateRepository.findByfilter(await buildFilter());
+        // Les candidats écartés à la main (« Non » sur le matching automatique)
+        // ne sont plus jamais re-suggérés, même après rechargement ou relance.
+        const dismissedIds = new Set(offer.matching?.dismissed_candidate_ids ?? []);
+        const suggestedCandidates = candidates
+            .filter((candidate) => !dismissedIds.has(candidate._id))
+            .map(candidateToMatchingCandidate);
 
         // Statut CV en direct (source de vérité = fiche candidat) pour les
         // candidats déjà retenus, même si le snapshot de matching est plus ancien.
@@ -393,7 +418,22 @@ export class OfferService {
             statusDocs.map((d) => [String(d._id), d.status === CandidateStatus.CANCELLED]),
         );
 
-        const result = toGql(offer, suggestedCandidates, cvById, isRuptureById) as Record<string, unknown>;
+        // Description + verrou en direct (source de vérité = fiche candidat) pour
+        // la modale de proposition, qui écrit désormais dans la fiche.
+        const descriptionDocs = matchedIds.length
+            ? await this.candidateRepository.findDescriptionStatesByIds(matchedIds)
+            : [];
+        const descriptionStateById = Object.fromEntries(
+            descriptionDocs.map((d) => [
+                String(d._id),
+                { description: d.identity?.description, locked: d.identity?.description_locked === true },
+            ]),
+        );
+
+        const result = toGql(offer, suggestedCandidates, cvById, isRuptureById, descriptionStateById) as Record<
+            string,
+            unknown
+        >;
         result.relaxedCriteria = sectorRelaxed ? ['sector'] : [];
 
         const companyId = offer.company_infos?.id;
@@ -417,6 +457,15 @@ export class OfferService {
             return offer ? toGql(offer) : null;
         }
         return null;
+    }
+
+    /**
+     * Statut actif/inactif propre à une offre (annuaire entreprises). `null`
+     * rétablit l'héritage : l'offre suit alors le statut de son AB parente.
+     */
+    async setActive(id: string, active: boolean | null): Promise<object | null> {
+        const offer = await this.offerRepository.setOfferActive(id, active);
+        return offer ? toGql(offer) : null;
     }
 
     async delete(id: string): Promise<boolean> {
@@ -456,6 +505,12 @@ export class OfferService {
 
         const synced = await this.syncDerivedStatus(offerId, offer);
         return toGql(synced);
+    }
+
+    /** Enregistre « Non » sur une suggestion : le candidat ne sera plus re-proposé pour cette offre. */
+    async dismissSuggestedCandidate(offerId: string, candidateId: string): Promise<object | null> {
+        const offer = await this.offerRepository.dismissSuggestedCandidate(offerId, candidateId);
+        return offer ? toGql(offer) : null;
     }
 
     async removeCandidate(offerId: string, candidateId: string): Promise<object | null> {
@@ -502,6 +557,28 @@ export class OfferService {
             });
         }
         return sent;
+    }
+
+    /**
+     * Offres proposées au candidat via le matching, avec sa réponse : proposition
+     * envoyée (en attente), acceptée (« oui ») ou déclinée (« non »).
+     */
+    async getCandidateMatchPropositions(candidateId: string): Promise<object[]> {
+        const offers = await this.offerRepository.findWithCandidate(candidateId);
+        const propositions: object[] = [];
+        for (const offer of offers) {
+            const candidate = offer.matching?.candidates?.find((c) => c.id === candidateId);
+            if (!candidate?.status || !MATCH_PROPOSITION_STATUSES.includes(candidate.status)) continue;
+            propositions.push({
+                offerId: offer._id,
+                companyName: offer.company_infos?.name ?? null,
+                status: candidate.status,
+                title: offer.title ?? null,
+                jobRole: offer.job_role ?? null,
+                needsAnalysisId: offer.needs_analysis_id ?? null,
+            });
+        }
+        return propositions;
     }
 
     async getCandidatePlacement(candidateId: string): Promise<object | null> {
@@ -563,6 +640,13 @@ export class OfferService {
         );
         if (!offer) return null;
 
+        if (status === MatchedCandidateStatus.CONTRACT) {
+            await this.candidateService.update(candidateId, {
+                status: CandidateStatus.CONTRACT,
+                ...this.contractLink(offerId, offer),
+            });
+        }
+
         const entry = this.candidateHistoryService.buildMatchedStatusHistoryEntry(
             status as MatchedCandidateStatus,
             offer.company_infos?.name,
@@ -586,6 +670,15 @@ export class OfferService {
         const synced = await this.syncDerivedStatus(offerId, offer);
         await this.stampActivationIfReactivated(captured?.needsAnalysisId, captured?.before ?? null);
         return toGql(synced);
+    }
+
+    // Rattache le contrat du candidat à l'offre, pour remonter ensuite à l'entreprise (alternants, Filiz).
+    private contractLink(offerId: string, offer: Offer): Partial<Candidate> {
+        return {
+            contract_offer_id: offerId,
+            contract_company_id: offer.company_infos?.id,
+            contract_company_name: offer.company_infos?.name,
+        };
     }
 
     // Le candidat a répondu au mail de proposition : on prévient les RH.
@@ -782,6 +875,7 @@ export class OfferService {
 
         await this.candidateService.update(candidateId, {
             status: INTERVIEW_CONCLUSION_TO_CANDIDATE_STATUS[conclusion],
+            ...(conclusion === InterviewConclusion.CONTRACT ? this.contractLink(offerId, offer) : {}),
         });
 
         const description = this.buildInterviewConclusionHistoryEntry(
@@ -850,6 +944,7 @@ export class OfferService {
 
         await this.candidateService.update(candidateId, {
             status: IMMERSION_CONCLUSION_TO_CANDIDATE_STATUS[conclusion],
+            ...(conclusion === ImmersionConclusion.CONTRACT ? this.contractLink(offerId, offer) : {}),
         });
 
         const description = this.buildImmersionConclusionHistoryEntry(

@@ -1,7 +1,13 @@
 import { randomUUID } from 'crypto';
 import { getModels } from '../../db/mongo/tenant';
 import { searchNeedle } from './searchRegex';
-import { Alternant, AlternantCompanyDefaillance, AlternantMentorChange } from '../../types/alternant.types';
+import {
+    Alternant,
+    AlternantArchiveReason,
+    AlternantCompanyDefaillance,
+    AlternantFiliz,
+    AlternantMentorChange,
+} from '../../types/alternant.types';
 
 export class AlternantRepository {
     /**
@@ -62,6 +68,50 @@ export class AlternantRepository {
         return getModels().Alternant.find(filter).sort({ last_name: 1, first_name: 1 }).lean();
     }
 
+    async findByFilizFolderId(folderId: string): Promise<Alternant | null> {
+        return getModels().Alternant.findOne({ 'filiz.folder_id': folderId }).lean();
+    }
+
+    /** Alternant issu d'un candidat, pas encore rattaché à un folder Filiz. */
+    async findUnlinkedByCandidateId(candidateId: string): Promise<Alternant | null> {
+        return getModels()
+            .Alternant.findOne({ candidate_id: candidateId, filiz: { $exists: false } })
+            .lean();
+    }
+
+    /**
+     * Effacement candidat : détache le candidat des alternants (le dossier Filiz
+     * reste côté Filiz, à supprimer manuellement). Retourne les folder_id Filiz concernés.
+     */
+    async unlinkCandidate(candidateId: string): Promise<string[]> {
+        const linked: { filiz?: { folder_id?: string } }[] = await getModels()
+            .Alternant.find({ candidate_id: candidateId }, { 'filiz.folder_id': 1 })
+            .lean();
+        await getModels().Alternant.updateMany({ candidate_id: candidateId }, { $set: { candidate_id: null } });
+        return linked.map((a) => a.filiz?.folder_id).filter((f): f is string => !!f);
+    }
+
+    async findByFilizClassId(classId: string, includeArchived = false): Promise<Alternant[]> {
+        const filter: Record<string, unknown> = { 'filiz.class_id': classId };
+        if (!includeArchived) filter.archived_at = null;
+        return getModels().Alternant.find(filter).sort({ last_name: 1, first_name: 1 }).lean();
+    }
+
+    async findByFilizDegreeId(degreeId: string): Promise<Alternant[]> {
+        return getModels().Alternant.find({ 'filiz.degree_id': degreeId }).sort({ last_name: 1, first_name: 1 }).lean();
+    }
+
+    /** Remplace le miroir Filiz sans toucher aux champs saisis par la péda. */
+    async setFiliz(id: string, filiz: AlternantFiliz): Promise<Alternant | null> {
+        return getModels()
+            .Alternant.findOneAndUpdate(
+                { _id: id },
+                { $set: { filiz, updated_at: new Date() } },
+                { returnDocument: 'after', runValidators: true, context: 'query' },
+            )
+            .lean();
+    }
+
     /** Recherche par email (exact, insensible à la casse + espaces) pour la détection de doublons. */
     async findByEmail(email: string): Promise<Alternant | null> {
         const normalized = email.trim();
@@ -106,11 +156,21 @@ export class AlternantRepository {
     }
 
     /** Archive (`date` non nulle) ou désarchive (`null`) un alternant. */
-    async setArchived(id: string, date: Date | null): Promise<Alternant | null> {
+    async setArchived(
+        id: string,
+        date: Date | null,
+        reason: AlternantArchiveReason | null = null,
+    ): Promise<Alternant | null> {
         return getModels()
             .Alternant.findOneAndUpdate(
                 { _id: id },
-                { $set: { archived_at: date, updated_at: new Date() } },
+                {
+                    $set: {
+                        archived_at: date,
+                        archive_reason: date ? (reason ?? 'rupture') : null,
+                        updated_at: new Date(),
+                    },
+                },
                 { returnDocument: 'after', runValidators: true, context: 'query' },
             )
             .lean();

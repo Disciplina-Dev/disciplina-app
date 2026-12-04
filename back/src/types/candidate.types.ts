@@ -88,7 +88,17 @@ export interface EncryptedSsn {
     encrypted: string;
     iv: string;
     tag: string;
+    /** Empreinte de la clé de chiffrement (absente = format historique, clé scrypt). */
+    kid?: string;
 }
+
+// 1 : française, 2 : pays européen, 3 : autre (codes Filiz).
+export type NationalityCode = 1 | 2 | 3;
+
+// Provenance de `identity.description` : `auto` = résumé déterministe régénéré à
+// chaque mise à jour du dossier, `manual` = texte saisi par un RH (ou généré par
+// l'IA puis validé) qui ne doit plus être écrasé automatiquement.
+export type CandidateDescriptionSource = 'auto' | 'manual';
 
 export interface Identity {
     full_name: string;
@@ -96,20 +106,33 @@ export interface Identity {
     date_of_birth?: Date;
     place_of_birth?: string;
     department_of_birth?: string;
+    born_in_france?: boolean;
+    nationality?: NationalityCode; // exigé par Filiz (étapes 3 et 4)
+    residence_permit?: boolean; // titre de séjour autorisant à travailler, requis si nationalité « autre »
     age?: number;
     sex?: string;
     address?: string;
     postal_code?: string;
     city?: string;
+    country?: string;
     email: string;
     phone: string;
     driving_license_b?: boolean;
     has_vehicle?: boolean;
     transport_means?: string;
+    // Chiffrés au repos (health-cipher.ts) : ces types décrivent la valeur en clair, déchiffrée par le service/mapper.
     psh_referral_request?: boolean;
     had_apprenticeship_contract?: boolean;
     apprenticeship_contract_details?: string;
     description?: string;
+    description_source?: CandidateDescriptionSource;
+    /**
+     * Verrou de la description : tant qu'il est actif, aucune interaction
+     * (édition de la fiche, résumé IA, régénération automatique, proposition
+     * matching…) ne peut la modifier. Seul un déverrouillage explicite
+     * (`description_locked: false`) rouvre l'édition.
+     */
+    description_locked?: boolean;
     avatar_updated_at?: Date;
     drive_avatar_file_id?: string;
 }
@@ -224,6 +247,11 @@ export interface ClassMarkerResult {
     duration?: string;
     pdf_link?: string;
     questions?: ClassMarkerQuestion[];
+    // Questionnaires internes (#968) : champs facultatifs, absents des anciens résultats ClassMarker.
+    source?: 'classmarker' | 'internal';
+    questionnaire_id?: string;
+    attempt_id?: string;
+    tab_switch_count?: number;
 }
 
 /**
@@ -273,6 +301,12 @@ export interface CandidateRelanceEntry {
 
 export interface ImmersionScheduleSlot {
     day?: string | null;
+    morning_start_hour?: string | null;
+    morning_end_hour?: string | null;
+    afternoon_start_hour?: string | null;
+    afternoon_end_hour?: string | null;
+    // Legacy : créneau continu unique (avant le découpage matin/après-midi), lu
+    // uniquement pour les fiches existantes — jamais réécrit par l'API.
     start_hour?: string | null;
     end_hour?: string | null;
 }
