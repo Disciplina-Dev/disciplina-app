@@ -100,6 +100,11 @@ export interface CompanyInfos {
     description?: string | null;
     postal_code?: string | null;
     commune?: string | null;
+    /**
+     * Adresse de réalisation du contrat (lieu où l'apprenti travaillera), saisie
+     * facultativement dans l'AB. `null` → l'adresse du siège social fait foi.
+     */
+    contract_address?: string | null;
 }
 
 export interface SalerInfo {
@@ -260,6 +265,8 @@ export interface NeedsAnalysisWriteInput {
     referralSource?: ReferralSource | null;
     postalCode?: string | null;
     commune?: string | null;
+    /** Adresse de réalisation du contrat (facultative). `null` = siège social. */
+    contractAddress?: string | null;
     administrationType?: AdministrationType | null;
     positions?: Position[];
     recruitmentMethod?: RecruitmentMethod;

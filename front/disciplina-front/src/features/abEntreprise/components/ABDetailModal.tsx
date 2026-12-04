@@ -194,12 +194,13 @@ export default function ABDetailModal({ id, onClose, onDelete, onEdit, onDuplica
               </Section>
             )}
 
-            {(ab.companyInfos?.activities?.length > 0 || ab.companyInfos?.description || ab.administrationType) && (
+            {(ab.companyInfos?.activities?.length > 0 || ab.companyInfos?.description || ab.administrationType || ab.companyInfos?.contractAddress) && (
               <Section icon={<IconJob className="h-3.5 w-3.5" />} title="Entreprise">
                 {ab.companyInfos.activities?.length > 0 && (
                   <Row label="Secteurs" value={ab.companyInfos.activities.join(', ')} />
                 )}
                 <Row label="Description" value={ab.companyInfos.description} />
+                <Row label="Adresse de réalisation du contrat" value={ab.companyInfos.contractAddress} />
                 <Row label="Administration" value={ab.administrationType ? ADMINISTRATION_LABELS[ab.administrationType as keyof typeof ADMINISTRATION_LABELS] ?? ab.administrationType : null} />
               </Section>
             )}

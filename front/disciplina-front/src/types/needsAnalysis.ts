@@ -12,6 +12,8 @@ export interface CompanyInfos {
   description?: string | null
   postalCode?: string | null
   commune?: string | null
+  /** Adresse de réalisation du contrat (facultative). Null → siège social. */
+  contractAddress?: string | null
 }
 
 export interface SalerInfo {

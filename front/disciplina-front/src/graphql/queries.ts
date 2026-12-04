@@ -1913,6 +1913,7 @@ export const GET_NEEDS_ANALYSES_PAGE = gql`
             activities
             commune
             postalCode
+            contractAddress
           }
           positions {
             jobRole
@@ -2038,6 +2039,7 @@ export const GET_NEEDS_ANALYSIS = gql`
         description
         postalCode
         commune
+        contractAddress
       }
       salerInfo {
         id

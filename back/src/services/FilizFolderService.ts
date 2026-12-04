@@ -1,7 +1,7 @@
 import { Candidate } from '../types/candidate.types';
 import { Offer } from '../types/offer.types';
-import { NeedsAnalysis, Referents } from '../types/needsAnalysisNoSql.types';
-import { FilizCreateFolderPayload, FilizPersonInfos, FilizStartStep } from '../external/filiz/type';
+import { NeedsAnalysis, CompanyInfos, Referents } from '../types/needsAnalysisNoSql.types';
+import { FilizAddress, FilizCreateFolderPayload, FilizPersonInfos, FilizStartStep } from '../external/filiz/type';
 import { FilizService } from '../external/filiz/filiz.service';
 import { logger } from '../external/logger';
 import { CandidateService } from './CandidateService';
@@ -28,6 +28,8 @@ export interface FilizEmployer {
     contact?: FilizPersonInfos;
     missionTitle?: string;
     missionDescription?: string;
+    /** Adresse de réalisation du contrat (AB), si renseignée. Sinon Filiz garde son défaut. */
+    realizationAddress?: FilizAddress;
 }
 
 export type FilizFolderPreparation =
@@ -53,6 +55,21 @@ export function extractFilizEmployer(offer: Offer | null, needsAnalysis: NeedsAn
         contact: contactFromReferents(needsAnalysis?.referents ?? offer?.referents),
         missionTitle: offer?.title || undefined,
         missionDescription: descriptions.length > 0 ? descriptions.join('\n') : undefined,
+        realizationAddress: toFilizRealizationAddress(needsAnalysis?.company_infos),
+    };
+}
+
+// Adresse de réalisation du contrat : rue saisie dans l'AB + code postal / commune
+// du siège (Filiz attend une adresse structurée). Sans adresse saisie, on ne
+// transmet rien : Filiz conserve l'adresse de l'entreprise comme lieu du contrat.
+function toFilizRealizationAddress(infos?: CompanyInfos | null): FilizAddress | undefined {
+    const street = infos?.contract_address?.trim();
+    if (!street) return undefined;
+    return {
+        street,
+        city: infos?.commune?.trim() ?? '',
+        country: 'France',
+        postcode: infos?.postal_code?.trim() ?? '',
     };
 }
 
@@ -96,6 +113,7 @@ export function buildFilizFolderPayload(
                     followUpModality: 1,
                     numberOfTrainingOrganizationsInvolved: '1',
                     remainsAtNilCharge: true,
+                    ...(employer.realizationAddress ? { realizationAddress: employer.realizationAddress } : {}),
                 },
             },
         },
