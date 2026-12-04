@@ -39,6 +39,7 @@ export default function AlternantCreateModal({ initial, onClose, onCreated, onSa
   const [companyName, setCompanyName] = useState(initial?.company?.name ?? '')
   const [companyAddress, setCompanyAddress] = useState(initial?.company?.address ?? '')
   const [mentorName, setMentorName] = useState(initial?.company?.mentorName ?? '')
+  const [mentorEmail, setMentorEmail] = useState(initial?.company?.mentorEmail ?? '')
   const [siret, setSiret] = useState(initial?.company?.siret ?? '')
   const [opco, setOpco] = useState(initial?.company?.opco ?? '')
   const [contactEmail, setContactEmail] = useState(initial?.company?.contactEmail ?? '')
@@ -269,6 +270,7 @@ export default function AlternantCreateModal({ initial, onClose, onCreated, onSa
           name: companyName.trim() || null,
           address: companyAddress.trim() || null,
           mentorName: mentorName.trim() || null,
+          mentorEmail: mentorEmail.trim() || null,
           siret: siret.trim() || null,
           opco: opco.trim() || null,
           contactEmail: contactEmail.trim() || null,
@@ -471,6 +473,15 @@ export default function AlternantCreateModal({ initial, onClose, onCreated, onSa
                 value={mentorName}
                 onChange={(e) => setMentorName(e.target.value)}
                 placeholder="Nom du maître d’apprentissage"
+              />
+              <InputField
+                id="alt-mentor-email"
+                label="Email du maître d’apprentissage"
+                type="email"
+                value={mentorEmail}
+                onChange={(e) => setMentorEmail(e.target.value)}
+                placeholder="mentor@entreprise.fr"
+                hint="Nécessaire pour lui envoyer la proposition de RDV avant chaque SA."
               />
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <InputField id="alt-siret" label="SIRET" value={siret} onChange={(e) => setSiret(e.target.value)} />

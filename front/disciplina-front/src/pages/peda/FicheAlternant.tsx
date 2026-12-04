@@ -26,20 +26,26 @@ import InputField from '@/components/ui/InputField'
 import AlternantCreateModal from '@/components/peda/AlternantCreateModal'
 import AlternantCompanyModal from '@/components/peda/AlternantCompanyModal'
 import RuptureModal from '@/components/peda/RuptureModal'
+import SequenceDocumentModal from '@/components/peda/SequenceDocumentModal'
 import {
   archiveAlternant,
   changeAlternantCompany,
   completeSequence,
   createSequence,
+  declareMentorChange,
   deleteAlternant,
   deleteSequence,
   fetchAlternant,
   fetchAlternants,
   fetchSequences,
   linkAlternant,
+  markMentorChangeAvenantSigned,
+  markMentorChangeOpcoDeclared,
   markSequence,
   removeAlternantCompany,
+  reportCompanyDefaillance,
   rescheduleSequence,
+  resolveCompanyDefaillance,
   unlinkAlternant,
   updateAlternant,
   updateSequenceContacts,
@@ -129,11 +135,19 @@ export default function FicheAlternant() {
   const [showEdit, setShowEdit] = useState(false)
   const [showCompany, setShowCompany] = useState(false)
   const [showRupture, setShowRupture] = useState(false)
+  const [showDefaillanceForm, setShowDefaillanceForm] = useState(false)
+  const [defaillanceReason, setDefaillanceReason] = useState('')
+  const [defaillanceLoading, setDefaillanceLoading] = useState(false)
+  const [showMentorChangeForm, setShowMentorChangeForm] = useState(false)
+  const [mentorChangeName, setMentorChangeName] = useState('')
+  const [mentorChangeEmail, setMentorChangeEmail] = useState('')
+  const [mentorChangeLoading, setMentorChangeLoading] = useState(false)
   const [confirmAction, setConfirmAction] = useState<'delete' | 'removeCompany' | 'finFormation' | null>(null)
   const [confirmDeleteRuptureId, setConfirmDeleteRuptureId] = useState<string | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
 
   const [newSaDate, setNewSaDate] = useState('')
+  const [newSaType, setNewSaType] = useState<'periodique' | 'sa_finale'>('periodique')
   const [saLoading, setSaLoading] = useState(false)
   const [linkPickerOpen, setLinkPickerOpen] = useState(false)
   const [allAlternants, setAllAlternants] = useState<Alternant[]>([])
@@ -142,6 +156,7 @@ export default function FicheAlternant() {
   const [pendingCompletionId, setPendingCompletionId] = useState<string | null>(null)
   const [completionDate, setCompletionDate] = useState('')
   const [completing, setCompleting] = useState(false)
+  const [documentSeqId, setDocumentSeqId] = useState<string | null>(null)
   const [rescheduleId, setRescheduleId] = useState<string | null>(null)
   const [rescheduleDate, setRescheduleDate] = useState('')
   const [rescheduling, setRescheduling] = useState(false)
@@ -269,6 +284,80 @@ export default function FicheAlternant() {
     }
   }
 
+  async function handleReportDefaillance() {
+    if (!id || !defaillanceReason.trim()) return
+    setDefaillanceLoading(true)
+    try {
+      const updated = await reportCompanyDefaillance(id, defaillanceReason.trim())
+      if (updated) setAlternant(updated)
+      setShowDefaillanceForm(false)
+      setDefaillanceReason('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Signalement impossible')
+    } finally {
+      setDefaillanceLoading(false)
+    }
+  }
+
+  async function handleResolveDefaillance() {
+    if (!id) return
+    setDefaillanceLoading(true)
+    try {
+      const updated = await resolveCompanyDefaillance(id)
+      if (updated) setAlternant(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Mise à jour impossible')
+    } finally {
+      setDefaillanceLoading(false)
+    }
+  }
+
+  async function handleDeclareMentorChange() {
+    if (!id) return
+    setMentorChangeLoading(true)
+    try {
+      const updated = await declareMentorChange(
+        id,
+        mentorChangeName.trim() || null,
+        mentorChangeEmail.trim() || null,
+      )
+      if (updated) setAlternant(updated)
+      setShowMentorChangeForm(false)
+      setMentorChangeName('')
+      setMentorChangeEmail('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Déclaration impossible')
+    } finally {
+      setMentorChangeLoading(false)
+    }
+  }
+
+  async function handleMarkAvenantSigned() {
+    if (!id) return
+    setMentorChangeLoading(true)
+    try {
+      const updated = await markMentorChangeAvenantSigned(id)
+      if (updated) setAlternant(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Mise à jour impossible')
+    } finally {
+      setMentorChangeLoading(false)
+    }
+  }
+
+  async function handleMarkOpcoDeclared() {
+    if (!id) return
+    setMentorChangeLoading(true)
+    try {
+      const updated = await markMentorChangeOpcoDeclared(id)
+      if (updated) setAlternant(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Mise à jour impossible')
+    } finally {
+      setMentorChangeLoading(false)
+    }
+  }
+
   async function handleDeclareRupture(input: {
     dateRupture: string
     entreprise: string | null
@@ -308,9 +397,10 @@ export default function FicheAlternant() {
     if (!id || !newSaDate) return
     setSaLoading(true)
     try {
-      const created = await createSequence(id, newSaDate)
+      const created = await createSequence(id, newSaDate, newSaType)
       setSequences((prev) => [...prev, created].sort((a, b) => a.numero - b.numero))
       setNewSaDate('')
+      setNewSaType('periodique')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Création de la SA impossible')
     } finally {
@@ -573,6 +663,147 @@ export default function FicheAlternant() {
               <p className="text-sm italic text-[var(--ds-text-subtle)]">Plus d’entreprise.</p>
             )}
 
+            {alternant.company && !alternant.defaillance?.resolvedAt && alternant.defaillance ? (
+              <div className="mt-3 rounded-xl border border-[var(--ds-danger)]/30 bg-[var(--ds-danger-bg)] p-3">
+                <Badge tone="danger" icon={<IconAlert width={12} height={12} />}>
+                  Entreprise défaillante
+                </Badge>
+                <p className="mt-2 text-sm text-[var(--ds-text)]">{alternant.defaillance.reason}</p>
+                <p className="mt-1 text-[12px] text-[var(--ds-text-subtle)]">
+                  Signalée le {formatDate(alternant.defaillance.reportedAt)}
+                  {alternant.defaillance.escalatedAt
+                    ? ' · Direction et Commercial informés'
+                    : alternant.defaillance.alertSentAt
+                      ? ' · Courrier d’alerte envoyé'
+                      : alternant.defaillance.reminderSentAt
+                        ? ' · Rappel envoyé au mentor'
+                        : ''}
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-2"
+                  disabled={defaillanceLoading}
+                  onClick={handleResolveDefaillance}
+                >
+                  Marquer résolu
+                </Button>
+              </div>
+            ) : alternant.company ? (
+              showDefaillanceForm ? (
+                <div className="mt-3 space-y-2">
+                  <InputField
+                    id="defaillance-reason"
+                    label="Motif"
+                    value={defaillanceReason}
+                    onChange={(e) => setDefaillanceReason(e.target.value)}
+                    placeholder="Ex. aucune réponse du mentor depuis plusieurs relances"
+                  />
+                  <div className="flex gap-2">
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={defaillanceLoading || !defaillanceReason.trim()}
+                      onClick={handleReportDefaillance}
+                    >
+                      Signaler
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => setShowDefaillanceForm(false)}>
+                      Annuler
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-3"
+                  leftIcon={<IconAlert width={14} height={14} />}
+                  onClick={() => setShowDefaillanceForm(true)}
+                >
+                  Signaler une entreprise défaillante
+                </Button>
+              )
+            ) : null}
+
+            {alternant.company
+              ? (() => {
+                  const lastChange = alternant.mentorChanges[alternant.mentorChanges.length - 1]
+                  const pending = lastChange && (!lastChange.avenantSignedAt || !lastChange.opcoDeclaredAt)
+                  if (pending) {
+                    return (
+                      <div className="mt-3 rounded-xl border border-[var(--ds-warning)]/30 bg-[var(--ds-warning-bg)] p-3">
+                        <Badge tone="warning" icon={<IconUser width={12} height={12} />}>
+                          Changement de mentor en cours
+                        </Badge>
+                        <p className="mt-2 text-sm text-[var(--ds-text)]">
+                          {lastChange.previousMentorName || 'Mentor précédent inconnu'} → {lastChange.newMentorName || '-'}
+                        </p>
+                        <p className="mt-1 text-[12px] text-[var(--ds-text-subtle)]">
+                          Déclaré le {formatDate(lastChange.declaredAt)}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={mentorChangeLoading || !!lastChange.avenantSignedAt}
+                            onClick={handleMarkAvenantSigned}
+                          >
+                            {lastChange.avenantSignedAt ? 'Avenant signé ✓' : 'Marquer l’avenant signé'}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={mentorChangeLoading || !!lastChange.opcoDeclaredAt}
+                            onClick={handleMarkOpcoDeclared}
+                          >
+                            {lastChange.opcoDeclaredAt ? 'OPCO déclaré ✓' : 'Marquer la déclaration OPCO faite'}
+                          </Button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  if (showMentorChangeForm) {
+                    return (
+                      <div className="mt-3 space-y-2">
+                        <InputField
+                          id="mentor-change-name"
+                          label="Nouveau maître d’apprentissage"
+                          value={mentorChangeName}
+                          onChange={(e) => setMentorChangeName(e.target.value)}
+                        />
+                        <InputField
+                          id="mentor-change-email"
+                          label="Email du nouveau mentor"
+                          type="email"
+                          value={mentorChangeEmail}
+                          onChange={(e) => setMentorChangeEmail(e.target.value)}
+                        />
+                        <div className="flex gap-2">
+                          <Button variant="primary" size="sm" disabled={mentorChangeLoading} onClick={handleDeclareMentorChange}>
+                            Déclarer
+                          </Button>
+                          <Button variant="secondary" size="sm" onClick={() => setShowMentorChangeForm(false)}>
+                            Annuler
+                          </Button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  return (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="mt-3"
+                      leftIcon={<IconUser width={14} height={14} />}
+                      onClick={() => setShowMentorChangeForm(true)}
+                    >
+                      Déclarer un changement de mentor
+                    </Button>
+                  )
+                })()
+              : null}
+
             <h4 className="mb-2 mt-5 flex items-center gap-2 text-[13px] font-bold uppercase tracking-wider text-[var(--ds-text-subtle)]">
               <IconLink width={14} height={14} /> Suivi en commun ({linkedOthers.length})
             </h4>
@@ -783,6 +1014,20 @@ export default function FicheAlternant() {
             <div className="flex-1">
               <InputField id="new-sa-date" label="Date de réalisation" type="date" value={newSaDate} onChange={(e) => setNewSaDate(e.target.value)} />
             </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="new-sa-type" className="text-[13px] font-semibold text-[var(--ds-text-muted)]">
+                Type
+              </label>
+              <select
+                id="new-sa-type"
+                value={newSaType}
+                onChange={(e) => setNewSaType(e.target.value as 'periodique' | 'sa_finale')}
+                className="h-11 rounded-[var(--radius-md)] border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 text-sm text-[var(--ds-text)] outline-none focus:border-[var(--ds-accent)]"
+              >
+                <option value="periodique">Périodique</option>
+                <option value="sa_finale">SA finale (avant examen)</option>
+              </select>
+            </div>
             <Button variant="secondary" size="sm" leftIcon={<IconPlus width={14} height={14} />} onClick={handleCreateSequence} isLoading={saLoading} disabled={!newSaDate} className="shrink-0">
               Créer la SA
             </Button>
@@ -842,8 +1087,7 @@ export default function FicheAlternant() {
                       variant="ghost"
                       size="sm"
                       leftIcon={<IconFile width={14} height={14} />}
-                      disabled
-                      title="Modèle PDF à venir (transmis au service informatique)."
+                      onClick={() => setDocumentSeqId(seq.id)}
                     >
                       Document
                     </Button>
@@ -975,6 +1219,9 @@ export default function FicheAlternant() {
       )}
       {showRupture && (
         <RuptureModal alternant={alternant} onClose={() => setShowRupture(false)} onSubmit={handleDeclareRupture} />
+      )}
+      {documentSeqId && (
+        <SequenceDocumentModal sequenceId={documentSeqId} onClose={() => setDocumentSeqId(null)} />
       )}
     </div>
   )
