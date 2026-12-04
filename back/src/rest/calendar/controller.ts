@@ -33,6 +33,13 @@ export interface CalendarEventView extends CalendarEvent {
     isOccupation?: boolean;
     /** RH dont l'entretien occupe le créneau (absent pour ses propres créneaux). */
     occupationOwnerName?: string;
+    /** Id du RH propriétaire de l'entretien : cible des actions (présence) depuis l'agenda des collègues. */
+    occupationOwnerId?: number;
+    /**
+     * Événement Google d'origine du créneau occupé. Absent pour un entretien
+     * réservé côté candidat (aucun événement Google), qui reste non modifiable.
+     */
+    sourceEventId?: string;
 }
 
 /**
@@ -148,6 +155,13 @@ async function resolveOwner(req: AuthRequest, res: Response): Promise<User | nul
         res.status(403).json({ error: 'Agenda non modifiable' });
         return null;
     }
+    // Même règle que la lecture : un RH « employé » n'écrit que sur les agendas des
+    // RH partageant au moins un de ses secteurs (RESPONSABLE+ agit sur tout le monde).
+    const actor = await userService.findById(selfId);
+    if (actor && !hasMinPermission(actor, Permission.RESPONSABLE) && !shareSector(actor.sectors, target.sectors)) {
+        res.status(403).json({ error: 'Agenda non modifiable' });
+        return null;
+    }
     if (!target.oauthToken) {
         res.status(409).json({ error: 'Agenda non connecté' });
         return null;
@@ -220,6 +234,8 @@ function occupationEvents(ownerId: number, occupations: SlotOccupation[]): Calen
             allDay: false,
             isOccupation: true,
             occupationOwnerName: occupation.ownerName ?? undefined,
+            occupationOwnerId: occupation.ownerUserId,
+            sourceEventId: occupation.sourceEventId ?? undefined,
         }));
 }
 

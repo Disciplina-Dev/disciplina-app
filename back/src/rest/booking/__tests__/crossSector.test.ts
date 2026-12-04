@@ -149,6 +149,12 @@ function mockCalendar(): { created: CalendarEvent[] } {
         if (!event) throw new Error(`Événement ${id} introuvable`);
         return { ...event };
     });
+    vi.spyOn(proto, 'setAttendance').mockImplementation(async (id: string, attendance) => {
+        const event = created.find((e) => e.id === id);
+        if (!event) throw new Error(`Événement ${id} introuvable`);
+        event.attendance = attendance;
+        return { ...event };
+    });
     vi.spyOn(proto, 'deleteEvent').mockResolvedValue(undefined);
 
     return { created };
@@ -231,6 +237,8 @@ describe('Créneau d’entretien occupé — blocage des RH du même secteur (#1
             start,
             end,
             isOccupation: true,
+            occupationOwnerId: alice.id,
+            sourceEventId: 'evt-1',
         });
         expect(occupation?.occupationOwnerName).toContain('Secteur display-a');
 
@@ -255,5 +263,48 @@ describe('Créneau d’entretien occupé — blocage des RH du même secteur (#1
         const del = await fetch(`${CALENDAR}/events/${event.id}`, { method: 'DELETE', headers: alice.headers });
         expect(del.status).toBe(204);
         expect(await slotsFor(bob)).toContain(start);
+    });
+
+    it('un RH du secteur peut marquer la présence sur le créneau d’un collègue', async () => {
+        const { created } = mockCalendar();
+        const alice = await seedHost('attend-a', [SAME_SECTOR]);
+        const bob = await seedHost('attend-b', [SAME_SECTOR]);
+
+        const [start] = await slotsFor(alice);
+        const end = new Date(Date.parse(start) + 30 * 60_000).toISOString();
+        expect((await createInterview(alice, start, end)).status).toBe(201);
+
+        // Le créneau occupé expose l'événement d'origine et son propriétaire : c'est
+        // la cible des boutons « venu / pas venu » de l'agenda des collègues.
+        const occupation = (await eventsFor(bob, bob.id)).find((e) => e.isOccupation);
+        expect(occupation?.occupationOwnerId).toBe(alice.id);
+        expect(occupation?.sourceEventId).toBe('evt-1');
+
+        const patch = await fetch(
+            `${CALENDAR}/events/${occupation?.sourceEventId}/attendance?userId=${occupation?.occupationOwnerId}`,
+            { method: 'PATCH', headers: bob.headers, body: JSON.stringify({ status: 'arrived' }) },
+        );
+        expect(patch.status).toBe(200);
+        expect(((await patch.json()) as { event: CalendarEvent }).event.attendance).toBe('arrived');
+        expect(created[0].attendance).toBe('arrived');
+    });
+
+    it('refuse à un RH d’un autre secteur de marquer la présence sur un créneau', async () => {
+        mockCalendar();
+        const alice = await seedHost('attend-x', [SAME_SECTOR]);
+        const carol = await seedHost('attend-y', [OTHER_SECTOR]);
+
+        const [start] = await slotsFor(alice);
+        const end = new Date(Date.parse(start) + 30 * 60_000).toISOString();
+        const res = await createInterview(alice, start, end);
+        expect(res.status).toBe(201);
+        const { event } = (await res.json()) as { event: CalendarEvent };
+
+        const patch = await fetch(`${CALENDAR}/events/${event.id}/attendance?userId=${alice.id}`, {
+            method: 'PATCH',
+            headers: carol.headers,
+            body: JSON.stringify({ status: 'arrived' }),
+        });
+        expect(patch.status).toBe(403);
     });
 });

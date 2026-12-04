@@ -27,11 +27,15 @@ export interface CalendarEvent {
   isInterview?: boolean;
   /**
    * Créneau occupé par l'entretien d'un RH du même secteur (#1241) : il bloque
-   * l'agenda mais ne s'édite pas depuis ici.
+   * l'agenda mais ne s'édite pas depuis ici (la présence reste modifiable).
    */
   isOccupation?: boolean;
   /** RH dont l'entretien occupe le créneau (absent pour ses propres créneaux). */
   occupationOwnerName?: string;
+  /** RH propriétaire de l'entretien occupant le créneau (cible des actions de présence). */
+  occupationOwnerId?: number;
+  /** Événement Google d'origine du créneau occupé (absent si réservé côté candidat). */
+  sourceEventId?: string;
 }
 
 export type Attendance = 'arrived' | 'noshow' | 'postponed' | 'declined';

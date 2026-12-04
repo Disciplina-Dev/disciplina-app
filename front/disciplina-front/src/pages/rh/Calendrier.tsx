@@ -322,12 +322,22 @@ export default function Calendrier() {
       )
       // Cumule les échecs (un rechargement sans erreur ne masque pas la bannière : fermeture via la croix).
       setUnavailableIds((prev) => (failed.length ? Array.from(new Set([...prev, ...failed])) : prev))
+      const merged = perUser.flat()
       // Un créneau occupé par un entretien du secteur est renvoyé par l'agenda de
       // chaque RH concerné : on ne le garde qu'une fois (id `occupation-<n>` stable).
+      // S'il est déjà affiché comme événement normal via l'agenda de son propriétaire
+      // (collègue coché), l'entrée grise « occupé » fait doublon : on garde le vrai.
+      const shownEvents = new Set(
+        merged.filter((e) => !e.isOccupation).map((e) => `${e.ownerId}:${e.id}`),
+      )
       const seenOccupations = new Set<string>()
       setEvents(
-        perUser.flat().filter((e) => {
+        merged.filter((e) => {
           if (!e.isOccupation) return true
+          if (
+            e.sourceEventId && e.occupationOwnerId != null
+            && shownEvents.has(`${e.occupationOwnerId}:${e.sourceEventId}`)
+          ) return false
           if (seenOccupations.has(e.id)) return false
           seenOccupations.add(e.id)
           return true
@@ -650,7 +660,16 @@ export default function Calendrier() {
       )}
 
       {detail && (detail.isOccupation ? (
-        <OccupationModal event={detail} onClose={() => setDetail(null)} />
+        <OccupationModal
+          event={detail}
+          events={events}
+          ownerName={(() => { const u = users.find((u) => u.id === detail.occupationOwnerId); return u ? `${u.firstName} ${u.lastName}`.trim() : undefined })()}
+          onClose={() => setDetail(null)}
+          // La présence ne change pas l'identité du créneau occupé : on ne recopie
+          // que le statut, et on recharge les agendas pour rafraîchir la vue.
+          onAttendance={(e) => { setDetail((d) => (d ? { ...d, attendance: e.attendance } : d)); void load() }}
+          onArrived={(e) => { setDetail(null); setCreateFromEvent(e) }}
+        />
       ) : (
         <EventModal
           event={detail}
@@ -1615,10 +1634,10 @@ function ConnectPrompt({ onConnect, isConnecting, onDone }: { onConnect: () => P
 }
 
 /**
- * Détail en lecture seule d'un créneau occupé par l'entretien d'un RH du même
- * secteur (#1241) : l'agenda est bloqué pour ce créneau, rien n'est modifiable ici.
+ * Fiche informative d'un créneau occupé qui n'a pas d'événement Google
+ * exploitable (entretien réservé côté candidat, agenda du collègue illisible).
  */
-function OccupationModal({ event, onClose }: { event: OwnedEvent; onClose: () => void }) {
+function OccupationInfoModal({ event, onClose }: { event: OwnedEvent; onClose: () => void }) {
   const start = new Date(event.start)
   const dateLabel = start.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
   const timeLabel = `${formatTime(event.start)} – ${formatTime(event.end)}`
@@ -1651,9 +1670,81 @@ function OccupationModal({ event, onClose }: { event: OwnedEvent; onClose: () =>
   )
 }
 
-function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, onArrived }: {
+/** Attente de la résolution de l'événement d'origine d'un créneau occupé. */
+function OccupationLoadingModal({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="flex items-center gap-2 rounded-2xl bg-[var(--ds-surface)] px-5 py-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <IconLoader width={18} height={18} className="animate-spin text-purple" />
+        <span className="text-[13px] font-semibold text-[var(--ds-text-muted)]">Chargement du créneau…</span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Créneau occupé par l'entretien d'un RH du même secteur (#1241). Le créneau
+ * lui-même n'est pas modifiable, mais la présence (venu / pas venu / reporté /
+ * décliné) reste ouverte à tout RH du secteur : on agit sur l'événement Google
+ * d'origine, porté par l'agenda du propriétaire. Celui-ci est retrouvé dans les
+ * agendas déjà chargés, sinon récupéré à la demande. Sans événement Google
+ * (entretien réservé côté candidat), on garde la fiche informative.
+ */
+function OccupationModal({ event, events, ownerName, onClose, onAttendance, onArrived }: {
+  event: OwnedEvent; events: OwnedEvent[]; ownerName?: string
+  onClose: () => void; onAttendance: (e: CalendarEvent) => void; onArrived: (e: CalendarEvent) => void
+}) {
+  const ownerId = event.occupationOwnerId
+  const known = useMemo(
+    () => (event.sourceEventId && ownerId != null
+      ? events.find((e) => e.id === event.sourceEventId && e.ownerId === ownerId)
+      : undefined),
+    [events, event.sourceEventId, ownerId],
+  )
+  const [fetched, setFetched] = useState<CalendarEvent | null>(null)
+  // Dernier événement mis à jour par une action (présence, report) : la modale
+  // reflète le statut sans attendre le rechargement des agendas.
+  const [updated, setUpdated] = useState<CalendarEvent | null>(null)
+  const [loading, setLoading] = useState(() => !known && Boolean(event.sourceEventId) && ownerId != null)
+
+  useEffect(() => {
+    if (known || !event.sourceEventId || ownerId == null) return
+    let cancelled = false
+    // Marge autour du créneau : l'API événements attend une plage, pas un instant.
+    const from = new Date(new Date(event.start).getTime() - 60_000)
+    const to = new Date(new Date(event.end).getTime() + 60_000)
+    fetchCalendarEvents(from, to, ownerId)
+      .then((list) => { if (!cancelled) setFetched(list.find((e) => e.id === event.sourceEventId) ?? null) })
+      .catch(() => { /* repli sur la fiche informative */ })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [known, event.sourceEventId, event.start, event.end, ownerId])
+
+  const target = updated ?? known ?? fetched
+  // Le propriétaire vient de l'occupation ; les événements récupérés n'en portent pas.
+  const targetOwnerId = ownerId ?? (target as OwnedEvent | undefined)?.ownerId
+  if (!target || targetOwnerId == null) {
+    if (loading) return <OccupationLoadingModal onClose={onClose} />
+    return <OccupationInfoModal event={event} onClose={onClose} />
+  }
+  return (
+    <EventModal
+      event={{ ...target, ownerId: targetOwnerId }}
+      isOwn={false}
+      isOccupation
+      occupationOwnerName={event.occupationOwnerName}
+      ownerName={ownerName}
+      onClose={onClose}
+      onAttendance={(e) => { setUpdated(e); onAttendance(e) }}
+      onArrived={onArrived}
+    />
+  )
+}
+
+function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationOwnerName, onClose, onEdit, onAttendance, onArrived }: {
   event: OwnedEvent; isOwn: boolean; ownerName?: string
-  onClose: () => void; onEdit: () => void; onAttendance: (e: CalendarEvent) => void
+  isOccupation?: boolean; occupationOwnerName?: string
+  onClose: () => void; onEdit?: () => void; onAttendance: (e: CalendarEvent) => void
   onArrived: (e: CalendarEvent) => void
 }) {
   const start = new Date(event.start)
@@ -1711,12 +1802,20 @@ function EventModal({ event, isOwn, ownerName, onClose, onEdit, onAttendance, on
         <div className="mb-3 flex items-start gap-3">
           <div className="mt-1.5 h-3 w-3 flex-shrink-0 rounded-full" style={{ backgroundColor: hex }} />
           <h2 className="flex-1 text-[17px] font-extrabold leading-snug text-[var(--ds-text)]">{event.summary}</h2>
-          <button onClick={onEdit} className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)] hover:text-purple" title="Modifier"><IconEdit width={16} height={16} /></button>
+          {!isOccupation && onEdit && (
+            <button onClick={onEdit} className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)] hover:text-purple" title="Modifier"><IconEdit width={16} height={16} /></button>
+          )}
         </div>
+        {isOccupation && (
+          <p className="mb-3 flex items-start gap-2 rounded-lg bg-[var(--ds-surface-sunken)] px-3 py-2 text-[12px] text-[var(--ds-text-subtle)]">
+            <IconLock width={14} height={14} className="mt-0.5 flex-shrink-0" />
+            <span>Créneau occupé par l'entretien d'un collègue de votre secteur : la présence reste modifiable, le créneau lui-même ne l'est pas.</span>
+          </p>
+        )}
         <div className="space-y-2 text-[13px] text-[var(--ds-text-muted)]">
-          {!isOwn && ownerName && (
+          {!isOwn && (occupationOwnerName || ownerName) && (
             <p className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[12px] font-bold" style={{ backgroundColor: `${hex}22`, color: hex }}>
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: hex }} /> {ownerName}
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: hex }} /> {occupationOwnerName || ownerName}
             </p>
           )}
           <p className="font-semibold capitalize text-[var(--ds-text)]">{dateLabel}</p>
