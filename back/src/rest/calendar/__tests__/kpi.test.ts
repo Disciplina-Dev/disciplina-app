@@ -5,6 +5,7 @@ import { spyOnGoogleMail } from '../../../../test/helpers/googleMail';
 import { env } from '../../../config/env';
 import { getConnection, query } from '../../../db/mysql/connection';
 import { GoogleCalendarService, type CalendarEvent } from '../../../external/google/calendar.service';
+import { SlotOccupationRepository } from '../../../repositories/mysql/SlotOccupationRepository';
 
 const EVENTS_ENDPOINT = `http://localhost:${env.API_PORT}/api/calendar/events`;
 const EMAIL = 'candidat.kpi@test.local';
@@ -44,11 +45,13 @@ function mockCalendar(): Map<string, CalendarEvent> {
     });
     vi.spyOn(proto, 'updateEvent').mockImplementation(async (id, input) => {
         const next = { ...events.get(id)!, start: input.start, end: input.end };
-        // Le report écrit la présence dans le même PATCH (cf. `CalendarEventInput.attendance`).
+        // Le report écrit la présence et le marqueur entretien dans le même PATCH.
         if (input.attendance) next.attendance = input.attendance;
+        if (input.isInterview !== undefined) next.isInterview = input.isInterview;
         events.set(id, next);
         return { ...next };
     });
+    vi.spyOn(proto, 'listEvents').mockImplementation(async () => [...events.values()].map((e) => ({ ...e })));
     vi.spyOn(proto, 'setAttendance').mockImplementation(async (id, attendance) => {
         const next = { ...events.get(id)!, attendance };
         events.set(id, next);
@@ -91,7 +94,7 @@ async function kpiTotals(
 describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par email)', () => {
     const suffix = `cal-kpi-${Date.now()}`;
 
-    async function seedRh(): Promise<ReturnType<typeof mintAuthCookies>> {
+    async function seedRh(): Promise<ReturnType<typeof mintAuthCookies> & { id: number }> {
         const conn = await getConnection();
         let id: number;
         try {
@@ -112,7 +115,10 @@ describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par emai
         } finally {
             conn.release();
         }
-        return mintAuthCookies({ id, email: `${suffix}-${id}@test.local`, role: 'RH', permission: 'EMPLOYEE' });
+        return {
+            ...mintAuthCookies({ id, email: `${suffix}-${id}@test.local`, role: 'RH', permission: 'EMPLOYEE' }),
+            id,
+        };
     }
 
     function headers(auth: ReturnType<typeof mintAuthCookies>): Record<string, string> {
@@ -229,6 +235,45 @@ describe('/api/calendar — KPI entretiens (un seul rendez-vous compté par emai
         });
 
         expect(res.status).toBe(400);
+    });
+
+    it('treats an event linked to an interview occupation as an interview (list + report)', async () => {
+        const auth = await seedRh();
+        mockCalendar();
+        const start = '2024-06-03T09:00:00.000Z';
+        const end = '2024-06-03T10:00:00.000Z';
+        // Créneau posé comme « autre » (marqueur isInterview absent), comme le fait un
+        // RH qui matérialise un entretien réservé via un lien externe.
+        expect((await postEvent(auth, { summary: 'Entretien', start, end })).status).toBe(201);
+        await new SlotOccupationRepository().upsert({
+            ownerUserId: auth.id,
+            start,
+            end,
+            label: 'Entretien — Candidat',
+            source: 'EXTERNAL_INTERVIEW',
+            sourceEventId: 'evt-1',
+        });
+
+        // L'occupation rattachée fait foi : l'API expose un entretien, donc le front
+        // demande la nouvelle date au lieu de marquer « reporté » sans déplacement.
+        const list = await fetch(
+            `${EVENTS_ENDPOINT}?timeMin=2024-06-01T00:00:00.000Z&timeMax=2024-06-30T00:00:00.000Z`,
+            { headers: { Cookie: auth.cookieHeader } },
+        );
+        expect(list.status).toBe(200);
+        const { events } = (await list.json()) as { events: CalendarEvent[] };
+        expect(events.find((e) => e.id === 'evt-1')?.isInterview).toBe(true);
+
+        // Le report passe et répare le marqueur de l'événement Google.
+        const res = await patchEvent(auth, '/evt-1/report', {
+            start: '2024-07-01T09:00:00.000Z',
+            end: '2024-07-01T10:00:00.000Z',
+        });
+        expect(res.status).toBe(200);
+        const { event } = (await res.json()) as { event: CalendarEvent };
+        expect(event.start).toBe('2024-07-01T09:00:00.000Z');
+        expect(event.attendance).toBe('postponed');
+        expect(event.isInterview).toBe(true);
     });
 
     it('rejects a report with an invalid time range', async () => {

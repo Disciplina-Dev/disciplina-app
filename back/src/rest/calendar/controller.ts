@@ -218,6 +218,30 @@ async function syncOccupation(
 }
 
 /**
+ * Identifiants des événements Google rattachés à un créneau d'entretien du
+ * propriétaire. Une occupation n'existe que pour un entretien : c'est une source
+ * de vérité plus fiable que le marqueur privé `isInterview`, qui peut manquer sur
+ * un créneau posé comme « autre » puis réservé via un lien externe (ou l'inverse).
+ */
+function linkedInterviewEventIds(ownerId: number, occupations: SlotOccupation[]): Set<string> {
+    return new Set(
+        occupations
+            .filter((occupation) => occupation.ownerUserId === ownerId && occupation.sourceEventId)
+            .map((occupation) => occupation.sourceEventId as string),
+    );
+}
+
+/**
+ * Vrai si l'événement est un entretien : marqueur Google, ou créneau d'entretien
+ * rattaché à cet événement dans `calendar_slot_occupations`.
+ */
+async function isInterviewEvent(ownerId: number, event: CalendarEvent): Promise<boolean> {
+    if (event.isInterview) return true;
+    if (!event.id) return false;
+    return occupationRepository.hasForEvent(ownerId, event.id);
+}
+
+/**
  * Créneaux occupés par les entretiens des RH du même secteur, exposés comme des
  * créneaux non modifiables de l'agenda. Ceux du propriétaire ne sont repris que
  * s'ils n'ont pas d'événement Google (entretien réservé côté candidat), pour ne
@@ -225,7 +249,7 @@ async function syncOccupation(
  */
 function occupationEvents(ownerId: number, occupations: SlotOccupation[]): CalendarEventView[] {
     return occupations
-        .filter((occupation) => occupation.ownerUserId !== ownerId || occupation.source === 'EXTERNAL_INTERVIEW')
+        .filter((occupation) => occupation.ownerUserId !== ownerId || !occupation.sourceEventId)
         .map((occupation) => ({
             id: `occupation-${occupation.id}`,
             summary: occupation.label || 'Créneau réservé',
@@ -233,6 +257,9 @@ function occupationEvents(ownerId: number, occupations: SlotOccupation[]): Calen
             end: occupation.end,
             allDay: false,
             isOccupation: true,
+            // Toute occupation est un entretien : le front peut ouvrir le report
+            // même si l'événement d'origine a perdu son marqueur.
+            isInterview: true,
             occupationOwnerName: occupation.ownerName ?? undefined,
             occupationOwnerId: occupation.ownerUserId,
             sourceEventId: occupation.sourceEventId ?? undefined,
@@ -357,7 +384,14 @@ export async function getEvents(req: AuthRequest, res: Response): Promise<void> 
             calendar.listEvents(timeMin, timeMax),
             occupationRepository.findVisible(requestedId, timeMin, timeMax),
         ]);
-        res.json({ events: [...events, ...occupationEvents(requestedId, occupations)] });
+        // Un événement rattaché à un créneau d'entretien est un entretien, même si
+        // son marqueur privé manque : le front s'appuie dessus pour demander la
+        // nouvelle date au lieu de marquer « reporté » sans déplacer le créneau.
+        const linkedInterviews = linkedInterviewEventIds(requestedId, occupations);
+        const decorated = events.map((event) =>
+            linkedInterviews.has(event.id) && !event.isInterview ? { ...event, isInterview: true } : event,
+        );
+        res.json({ events: [...decorated, ...occupationEvents(requestedId, occupations)] });
     } catch (error) {
         await replyCalendarError(res, error, requestedId, 'Échec de récupération du calendrier Google');
     }
@@ -384,6 +418,13 @@ export async function createEvent(req: AuthRequest, res: Response): Promise<void
         const event = await calendar.createEvent(input);
         // Bloque le créneau pour les RH du même secteur (page de réservation, agenda).
         await syncOccupation(owner, event, input.start, input.end, Boolean(input.isInterview));
+        // Un entretien réservé côté candidat n'a pas d'événement Google : si le RH
+        // pose un créneau au même horaire (même en « autre »), on le rattache à
+        // l'entretien pour que la présence et le report restent disponibles.
+        const linkedInterview =
+            !input.isInterview &&
+            Boolean(event.id) &&
+            (await occupationRepository.linkEventAtStart(owner.id, input.start, event.id));
         // KPI : un entretien placé compte au bucket de sa date de début, dans le secteur de l'acteur.
         if (countsForKpi && actor) {
             await rhKpiService.bump(actor.id, primarySector(actor.sectors), new Date(input.start), {
@@ -405,7 +446,7 @@ export async function createEvent(req: AuthRequest, res: Response): Promise<void
                 confirmationBody: settings.confirmationBody,
             });
         }
-        res.status(201).json({ event });
+        res.status(201).json({ event: linkedInterview ? { ...event, isInterview: true } : event });
     } catch (error) {
         await replyCalendarError(res, error, owner.id, 'Échec de création du créneau');
     }
@@ -424,6 +465,9 @@ export async function setAttendance(req: AuthRequest, res: Response): Promise<vo
     try {
         const calendar = calendarForUser(owner);
         const before = await calendar.getEvent(req.params.id as string);
+        // Le marqueur privé peut manquer : l'occupation rattachée fait foi (report,
+        // relance « pas venu » et « venu » → création de candidat en dépendent).
+        const interview = await isInterviewEvent(owner.id, before);
         const event = await calendar.setAttendance(req.params.id as string, status);
         // KPI : venu / pas venu / reporté / décliné (tout créneau, entretien ou non), attribué à l'acteur.
         // Seul le premier rendez-vous d'un même invité compte, pour ne pas cumuler deux catégories.
@@ -442,7 +486,7 @@ export async function setAttendance(req: AuthRequest, res: Response): Promise<vo
             }
         }
         // « Pas venu » (entretien uniquement) : on envoie une relance avec le lien de réservation, si on a l'email.
-        if (status === 'noshow' && event.isInterview && event.attendeeEmail) {
+        if (status === 'noshow' && interview && event.attendeeEmail) {
             const settings = await bookingService.getOrCreate(owner.id);
             await sendNoShowRebooking({
                 host: owner,
@@ -453,7 +497,7 @@ export async function setAttendance(req: AuthRequest, res: Response): Promise<vo
                 propositionBody: settings.propositionBody,
             });
         }
-        res.json({ event });
+        res.json({ event: interview && !event.isInterview ? { ...event, isInterview: true } : event });
     } catch (error) {
         await replyCalendarError(res, error, owner.id, 'Échec de mise à jour de la présence');
     }
@@ -469,6 +513,7 @@ export async function updateEvent(req: AuthRequest, res: Response): Promise<void
     const calendar = calendarForUser(owner);
     try {
         const before = await calendar.getEvent(req.params.id as string);
+        const beforeIsInterview = await isInterviewEvent(owner.id, before);
         // Un entretien déplacé ne doit pas atterrir sur le créneau d'un collègue du secteur.
         if (input.isInterview && !(await ensureSlotFree(owner, input.start, input.end, res))) return;
         const event = await calendar.updateEvent(req.params.id as string, input);
@@ -476,7 +521,7 @@ export async function updateEvent(req: AuthRequest, res: Response): Promise<void
         await syncOccupation(owner, event, input.start, input.end, Boolean(input.isInterview));
         // KPI : rééquilibre le compteur « entretiens placés » si le flag ou la date a changé (acteur).
         const dayMoved = dayKey(before.start) !== dayKey(input.start);
-        const toggled = before.isInterview !== input.isInterview;
+        const toggled = beforeIsInterview !== input.isInterview;
         if (actor && (dayMoved || toggled)) {
             // Seul le premier rendez-vous d'un même invité porte des KPI (cf. createEvent).
             const countsForKpi = await rhKpiService.isFirstMeetingForEmail(
@@ -486,8 +531,8 @@ export async function updateEvent(req: AuthRequest, res: Response): Promise<void
                 before.id,
             );
             const sector = primarySector(actor.sectors);
-            if (countsForKpi && (before.isInterview || input.isInterview)) {
-                if (before.isInterview)
+            if (countsForKpi && (beforeIsInterview || input.isInterview)) {
+                if (beforeIsInterview)
                     await rhKpiService.bump(actor.id, sector, new Date(before.start), { interviews_placed: -1 });
                 if (input.isInterview)
                     await rhKpiService.bump(actor.id, sector, new Date(input.start), { interviews_placed: 1 });
@@ -513,6 +558,7 @@ export async function deleteEvent(req: AuthRequest, res: Response): Promise<void
     const calendar = calendarForUser(owner);
     try {
         const before = await calendar.getEvent(req.params.id as string);
+        const beforeIsInterview = await isInterviewEvent(owner.id, before);
         await calendar.deleteEvent(req.params.id as string);
         // Le créneau n'est plus occupé : il redevient proposable aux collègues du secteur.
         await syncOccupation(owner, before, before.start, before.end, false);
@@ -520,7 +566,7 @@ export async function deleteEvent(req: AuthRequest, res: Response): Promise<void
         // Seul le premier rendez-vous d'un même invité porte des KPI (cf. createEvent).
         if (actor) {
             const delta: Record<string, number> = {};
-            if (before.isInterview) delta.interviews_placed = -1;
+            if (beforeIsInterview) delta.interviews_placed = -1;
             if (before.attendance) {
                 const col = ATTENDANCE_KPI_COLUMN[before.attendance];
                 if (col) delta[col] = -1;
@@ -590,7 +636,10 @@ export async function reportEvent(req: AuthRequest, res: Response): Promise<void
     const calendar = calendarForUser(owner);
     try {
         const before = await calendar.getEvent(req.params.id as string);
-        if (!before.isInterview) {
+        // Un entretien réservé via un lien externe peut avoir perdu son marqueur
+        // `isInterview` (créneau posé comme « autre ») : l'occupation rattachée fait
+        // foi, et le report réécrit le marqueur pour réparer l'événement.
+        if (!(await isInterviewEvent(owner.id, before))) {
             res.status(400).json({ error: 'Seul un entretien peut être reporté' });
             return;
         }
@@ -599,6 +648,7 @@ export async function reportEvent(req: AuthRequest, res: Response): Promise<void
         const event = await calendar.updateEvent(req.params.id as string, {
             ...toCalendarEventInput(before, start, end),
             attendance: 'postponed',
+            isInterview: true,
         });
         // Le créneau bloqué suit le report.
         await syncOccupation(owner, event, start, end, true);

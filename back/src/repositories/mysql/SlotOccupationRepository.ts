@@ -139,6 +139,12 @@ export class SlotOccupationRepository {
     /**
      * Pose (ou met à jour) le créneau d'un entretien. `(owner_user_id, start_at)`
      * est unique : reposer le même créneau met à jour la ligne existante.
+     *
+     * Un entretien réservé côté candidat (`EXTERNAL_INTERVIEW`, sans événement
+     * Google) peut retomber sur un créneau déjà posé depuis l'agenda du RH. Dans ce
+     * cas on conserve le lien vers l'événement Google existant : sans lui, l'entrée
+     * « occupé » ne sait plus résoudre l'entretien d'origine (présence et report
+     * deviennent inopérants) et apparaît en doublon.
      */
     async upsert(input: SlotOccupationInput): Promise<void> {
         await query(
@@ -147,8 +153,8 @@ export class SlotOccupationRepository {
              ON DUPLICATE KEY UPDATE
                  end_at = VALUES(end_at),
                  label = VALUES(label),
-                 source = VALUES(source),
-                 source_event_id = VALUES(source_event_id)`,
+                 source = IF(VALUES(source_event_id) IS NULL AND source_event_id IS NOT NULL, source, VALUES(source)),
+                 source_event_id = COALESCE(VALUES(source_event_id), source_event_id)`,
             [
                 input.ownerUserId,
                 toSqlUtc(input.start),
@@ -158,6 +164,38 @@ export class SlotOccupationRepository {
                 input.sourceEventId ?? null,
             ],
         );
+    }
+
+    /**
+     * L'événement Google est-il rattaché à un créneau d'entretien ? Un créneau de
+     * `calendar_slot_occupations` n'existe que pour un entretien : c'est la source
+     * de vérité quand le marqueur `isInterview` de l'événement fait défaut.
+     */
+    async hasForEvent(ownerUserId: number, sourceEventId: string): Promise<boolean> {
+        const rows = await query<{ one: number }[]>(
+            `SELECT 1 AS one FROM calendar_slot_occupations
+             WHERE owner_user_id = ? AND source_event_id = ?
+             LIMIT 1`,
+            [ownerUserId, sourceEventId],
+        );
+        return rows.length > 0;
+    }
+
+    /**
+     * Rattache l'événement Google à l'entretien réservé côté candidat qui occupe le
+     * même début (aucun événement Google d'origine). Le RH qui pose un créneau à
+     * cet horaire — même en « autre » — matérialise cet entretien : la présence et
+     * le report doivent rester disponibles. Renvoie true si un rattachement a eu lieu.
+     */
+    async linkEventAtStart(ownerUserId: number, startIso: string, sourceEventId: string): Promise<boolean> {
+        const result = await query<{ affectedRows: number }>(
+            `UPDATE calendar_slot_occupations
+             SET source_event_id = ?
+             WHERE owner_user_id = ? AND start_at = ?
+               AND source = 'EXTERNAL_INTERVIEW' AND source_event_id IS NULL`,
+            [sourceEventId, ownerUserId, toSqlUtc(startIso)],
+        );
+        return result.affectedRows > 0;
     }
 
     /**

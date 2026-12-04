@@ -465,4 +465,44 @@ describe('External interview flow (reference 3)', () => {
             expect(json.slots).toEqual([{ slot, taken: true }]);
         });
     });
+
+    describe('Occupation d’un entretien réservé côté candidat', () => {
+        const occupationRepository = new SlotOccupationRepository();
+
+        it('conserve le lien vers l’événement Google quand le créneau existait déjà', async () => {
+            const suffix = Date.now();
+            const rh = await createRhUser(suffix);
+            const slot = '2030-10-01T09:00:00.000Z';
+            const end = new Date(Date.parse(slot) + 60 * 60_000).toISOString();
+
+            // Le RH a d'abord matérialisé l'entretien dans son agenda…
+            await occupationRepository.upsert({
+                ownerUserId: rh.id,
+                start: slot,
+                end,
+                label: 'Entretien',
+                source: 'CALENDAR',
+                sourceEventId: `evt-${suffix}`,
+            });
+            // …puis le candidat réserve ce créneau via le lien externe (sans événement).
+            await occupationRepository.upsert({
+                ownerUserId: rh.id,
+                start: slot,
+                end,
+                label: 'Entretien — Candidate',
+                source: 'EXTERNAL_INTERVIEW',
+                sourceEventId: null,
+            });
+
+            const [occupation] = await occupationRepository.findVisible(
+                rh.id,
+                '2030-09-30T00:00:00.000Z',
+                '2030-10-02T00:00:00.000Z',
+            );
+            // Le lien vers l'événement d'origine survit : présence et report restent
+            // possibles depuis la fiche du créneau occupé, sans doublon gris.
+            expect(occupation.sourceEventId).toBe(`evt-${suffix}`);
+            expect(occupation.source).toBe('CALENDAR');
+        });
+    });
 });
