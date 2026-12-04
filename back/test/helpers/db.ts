@@ -27,6 +27,7 @@ const CLEARED_TABLES = [
     'calendar_day_block_targets',
     'calendar_day_blocks',
     'calendar_slot_occupations',
+    'user_calendar_sources',
     'booking_settings',
     'user_sectors',
     'users',

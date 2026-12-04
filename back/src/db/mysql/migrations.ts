@@ -70,6 +70,20 @@ const REQUIRED_COLUMNS: ColumnSpec[] = [
     { table: 'external_access', column: 'external_email', definition: 'VARCHAR(255) NULL' },
     { table: 'external_access', column: 'external_first_name', definition: 'VARCHAR(255) NULL' },
     { table: 'external_access', column: 'token', definition: 'VARCHAR(512) NULL' },
+    // Calendriers Google liés (#1288) : niveau d'accès Google (une seule lecture
+    // ne peut pas recevoir de créneau) et clé opaque des liens de réservation
+    // envoyés au candidat (`?cal=…`, jamais l'id Google dans l'URL).
+    { table: 'user_calendar_sources', column: 'access_role', definition: "VARCHAR(16) NOT NULL DEFAULT 'owner'" },
+    { table: 'user_calendar_sources', column: 'share_key', definition: 'VARCHAR(12) DEFAULT NULL' },
+    // Écriture sur un calendrier lié : l'occupation d'un créneau doit savoir dans
+    // quel calendrier vit l'événement d'origine (les ids Google sont par calendrier).
+    {
+        table: 'calendar_slot_occupations',
+        column: 'source_calendar_id',
+        definition: "VARCHAR(191) NOT NULL DEFAULT 'primary'",
+    },
+    // Page de réservation : calendrier cible des rendez-vous réservés (NULL = principal).
+    { table: 'booking_settings', column: 'calendar_id', definition: 'VARCHAR(191) DEFAULT NULL' },
     // MCP OAuth : user_id + region sur les tables de consentement/refresh
     { table: 'mcp_oauth_clients', column: 'user_id', definition: 'INT DEFAULT NULL' },
     { table: 'mcp_oauth_clients', column: 'region', definition: 'VARCHAR(16) DEFAULT NULL' },
@@ -261,11 +275,29 @@ const REQUIRED_TABLES: { table: string; ddl: string }[] = [
             label VARCHAR(255) NOT NULL DEFAULT '',
             source ENUM('CALENDAR','PUBLIC_BOOKING','EXTERNAL_INTERVIEW') NOT NULL DEFAULT 'CALENDAR',
             source_event_id VARCHAR(255) DEFAULT NULL,
+            source_calendar_id VARCHAR(191) NOT NULL DEFAULT 'primary',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE KEY uniq_calendar_slot_occupations_owner_start (owner_user_id, start_at),
             INDEX idx_calendar_slot_occupations_start (start_at, end_at),
             INDEX idx_calendar_slot_occupations_source_event (source_event_id),
             FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
+        )`,
+    },
+    {
+        // Calendriers Google secondaires liés à l'agenda interne (#1288) : un
+        // calendrier du même compte, affiché en lecture seule dans le calendrier.
+        table: 'user_calendar_sources',
+        ddl: `CREATE TABLE IF NOT EXISTS user_calendar_sources (
+            user_id INT NOT NULL,
+            calendar_id VARCHAR(191) NOT NULL,
+            label VARCHAR(255) NOT NULL,
+            color VARCHAR(32) DEFAULT NULL,
+            access_role VARCHAR(16) NOT NULL DEFAULT 'owner',
+            share_key VARCHAR(12) DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, calendar_id),
+            UNIQUE KEY uniq_user_calendar_sources_share_key (share_key),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
         )`,
     },
     {
@@ -284,6 +316,7 @@ const REQUIRED_TABLES: { table: string; ddl: string }[] = [
             working_hours JSON DEFAULT NULL,
             title VARCHAR(255) NOT NULL DEFAULT 'Rendez-vous',
             location VARCHAR(255) DEFAULT NULL,
+            calendar_id VARCHAR(191) DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE
@@ -931,5 +964,21 @@ export async function runMysqlMigrations(
         }
 
         logger.info('MySQL migration: RBAC migration complete (roles + permissions tables created, users migrated)');
+    }
+
+    // Calendriers liés (#1288) : clé opaque des liens de réservation (`?cal=…`) et
+    // index unique. `share_key` est ajouté par REQUIRED_COLUMNS ci-dessus ; les
+    // lignes créées avant l'ajout de la colonne sont complétées ici.
+    const shareKeyIndex = await dbQuery<{ count: number }[]>(
+        "SELECT COUNT(*) AS count FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_calendar_sources' AND INDEX_NAME = 'uniq_user_calendar_sources_share_key'",
+    );
+    if (Number(shareKeyIndex[0]?.count) === 0) {
+        await dbQuery(
+            'UPDATE user_calendar_sources SET share_key = SUBSTRING(MD5(RAND()), 1, 12) WHERE share_key IS NULL',
+        );
+        await dbQuery(
+            'ALTER TABLE user_calendar_sources ADD UNIQUE KEY uniq_user_calendar_sources_share_key (share_key)',
+        );
+        logger.info('MySQL migration: added user_calendar_sources.share_key and its unique index');
     }
 }

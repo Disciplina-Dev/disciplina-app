@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS `booking_settings` (
   `proposition_body` text DEFAULT NULL,
   `postpone_subject` varchar(255) DEFAULT NULL,
   `postpone_body` text DEFAULT NULL,
+  -- Calendrier cible des rendez-vous réservés (NULL = agenda principal).
+  `calendar_id` varchar(191) DEFAULT NULL,
   PRIMARY KEY (`user_id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `slug` (`slug`),
   CONSTRAINT `fk_booking_settings_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
@@ -155,12 +157,32 @@ CREATE TABLE IF NOT EXISTS `calendar_slot_occupations` (
   `label` varchar(255) NOT NULL DEFAULT '',
   `source` enum('CALENDAR','PUBLIC_BOOKING','EXTERNAL_INTERVIEW') NOT NULL DEFAULT 'CALENDAR',
   `source_event_id` varchar(255) DEFAULT NULL,
+  `source_calendar_id` varchar(191) NOT NULL DEFAULT 'primary',
   `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
   UNIQUE KEY `uniq_calendar_slot_occupations_owner_start` (`owner_user_id`,`start_at`),
   KEY `idx_calendar_slot_occupations_start` (`start_at`,`end_at`),
   KEY `idx_calendar_slot_occupations_source_event` (`source_event_id`),
   CONSTRAINT `fk_calendar_slot_occupations_owner` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+
+-- Calendriers Google secondaires liés à l'agenda interne d'un utilisateur (#1288) :
+-- un calendrier secondaire du même compte Google (boîte générique « recrutement@ »,
+-- calendrier partagé…). Le calendrier principal (`primary`) n'est jamais stocké, il
+-- est toujours affiché. Ces calendriers sont en **lecture seule** dans l'application.
+CREATE TABLE IF NOT EXISTS `user_calendar_sources` (
+  `user_id` int NOT NULL,
+  `calendar_id` varchar(191) NOT NULL,
+  `label` varchar(255) NOT NULL,
+  `color` varchar(32) DEFAULT NULL,
+  `access_role` varchar(16) NOT NULL DEFAULT 'owner',
+  -- Clé opaque des liens de réservation (`?cal=…`) : jamais l'id Google dans l'URL.
+  `share_key` varchar(12) DEFAULT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`user_id`,`calendar_id`) /*T![clustered_index] CLUSTERED */,
+  UNIQUE KEY `uniq_user_calendar_sources_share_key` (`share_key`),
+  CONSTRAINT `fk_user_calendar_sources_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 
@@ -605,6 +627,7 @@ CREATE TABLE disciplina_annemasse.booking_settings LIKE disciplina.booking_setti
 CREATE TABLE disciplina_annemasse.calendar_day_blocks LIKE disciplina.calendar_day_blocks;
 CREATE TABLE disciplina_annemasse.calendar_day_block_targets LIKE disciplina.calendar_day_block_targets;
 CREATE TABLE disciplina_annemasse.calendar_slot_occupations LIKE disciplina.calendar_slot_occupations;
+CREATE TABLE disciplina_annemasse.user_calendar_sources LIKE disciplina.user_calendar_sources;
 CREATE TABLE disciplina_annemasse.companies LIKE disciplina.companies;
 CREATE TABLE disciplina_annemasse.company_conflict LIKE disciplina.company_conflict;
 CREATE TABLE disciplina_annemasse.companies_blacklist LIKE disciplina.companies_blacklist;
@@ -645,6 +668,9 @@ ALTER TABLE disciplina_annemasse.calendar_day_block_targets
 
 ALTER TABLE disciplina_annemasse.calendar_slot_occupations
   ADD CONSTRAINT fk_calendar_slot_occupations_owner FOREIGN KEY (owner_user_id) REFERENCES disciplina_annemasse.users (id) ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE disciplina_annemasse.user_calendar_sources
+  ADD CONSTRAINT fk_user_calendar_sources_user_id FOREIGN KEY (user_id) REFERENCES disciplina_annemasse.users (id) ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE disciplina_annemasse.companies
   ADD CONSTRAINT fk_companies_user_id FOREIGN KEY (user_id) REFERENCES disciplina_annemasse.users (id) ON UPDATE CASCADE;

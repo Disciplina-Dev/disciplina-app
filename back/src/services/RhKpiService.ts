@@ -73,29 +73,37 @@ export class RhKpiService {
      *
      * Sans email invité, aucun dédoublonnage n'est possible → toujours vrai.
      * La recherche porte sur l'agenda du propriétaire du créneau (là où vivent les
-     * événements) : deux RH différents peuvent donc compter chacun leur entretien.
+     * événements) **et sur ses calendriers Google liés** : sinon un rendez-vous posé
+     * sur un calendrier secondaire échapperait au dédoublonnage.
      * Best-effort : si la recherche Google échoue, on ne bloque pas la saisie.
      */
     async isFirstMeetingForEmail(
         calendar: Pick<GoogleCalendarService, 'listEventsByAttendeeEmail'>,
         email: string | undefined,
         startIso: string,
-        excludeId?: string,
+        exclude?: { calendarId: string; eventId: string },
+        calendarIds: string[] = ['primary'],
     ): Promise<boolean> {
         const attendee = email?.trim();
         const startMs = Date.parse(startIso);
         if (!attendee || Number.isNaN(startMs)) return true;
-        try {
-            const earlier = await calendar.listEventsByAttendeeEmail(
-                attendee,
-                new Date(startMs - KPI_EMAIL_LOOKBACK_MS).toISOString(),
-                new Date(startMs).toISOString(),
-            );
-            return !earlier.some((e) => e.id !== excludeId && Date.parse(e.start) < startMs);
-        } catch (error) {
-            logger.warn({ err: error }, 'KPI email dedupe lookup failed');
-            return true;
+        const fromIso = new Date(startMs - KPI_EMAIL_LOOKBACK_MS).toISOString();
+        const toIso = new Date(startMs).toISOString();
+        const ids = calendarIds.includes('primary') ? calendarIds : ['primary', ...calendarIds];
+        for (const calendarId of ids) {
+            try {
+                const earlier = await calendar.listEventsByAttendeeEmail(attendee, fromIso, toIso, calendarId);
+                const hasEarlier = earlier.some(
+                    (e) =>
+                        Date.parse(e.start) < startMs &&
+                        !(exclude && exclude.calendarId === calendarId && exclude.eventId === e.id),
+                );
+                if (hasEarlier) return false;
+            } catch (error) {
+                logger.warn({ err: error, calendarId }, 'KPI email dedupe lookup failed');
+            }
         }
+        return true;
     }
 
     /** Incrémente/décrémente des compteurs au bucket de `date`. Best-effort : ne jette jamais. */
