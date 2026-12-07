@@ -29,6 +29,8 @@ export interface BookingSettings {
     postponeSubject: string | null;
     /** Corps HTML du mail de report, avec variables {{date}} {{lieu}} … */
     postponeBody: string | null;
+    /** Calendrier Google cible des rendez-vous réservés (NULL = agenda principal). */
+    calendarId: string | null;
 }
 
 interface BookingRow {
@@ -49,6 +51,7 @@ interface BookingRow {
     proposition_body: string | null;
     postpone_subject: string | null;
     postpone_body: string | null;
+    calendar_id: string | null;
 }
 
 /** Plages par défaut : lun–ven 9h–12h et 14h–17h. */
@@ -80,6 +83,7 @@ function toSettings(row: BookingRow): BookingSettings {
         propositionBody: row.proposition_body ?? null,
         postponeSubject: row.postpone_subject ?? null,
         postponeBody: row.postpone_body ?? null,
+        calendarId: row.calendar_id ?? null,
     };
 }
 
@@ -122,6 +126,7 @@ export class BookingRepository {
         if (patch.propositionBody !== undefined) set('proposition_body', patch.propositionBody);
         if (patch.postponeSubject !== undefined) set('postpone_subject', patch.postponeSubject);
         if (patch.postponeBody !== undefined) set('postpone_body', patch.postponeBody);
+        if (patch.calendarId !== undefined) set('calendar_id', patch.calendarId);
 
         if (fields.length) {
             values.push(userId);

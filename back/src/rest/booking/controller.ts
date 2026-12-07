@@ -14,9 +14,11 @@ import {
     DayBlockValidationError,
 } from './service';
 import { WorkingHours, WorkingWindow, BookingSettings } from './repository';
+import { LinkedCalendarReadOnlyError, LinkedCalendarService } from '../../services/LinkedCalendarService';
 
 const bookingService = new BookingService();
 const userService = new UserService();
+const linkedCalendarService = new LinkedCalendarService();
 
 /** Garde-fou : une période bloquée ne peut pas dépasser un an (une ligne par jour en base). */
 const MAX_BLOCK_DAYS = 366;
@@ -136,6 +138,28 @@ export async function updateMySettings(req: AuthRequest, res: Response): Promise
     }
     if (b.postponeBody !== undefined) {
         patch.postponeBody = b.postponeBody ? String(b.postponeBody).slice(0, 60000) : null;
+    }
+    if (b.calendarId !== undefined) {
+        // Calendrier cible des rendez-vous réservés : vide/`null` = agenda principal.
+        if (b.calendarId === null || b.calendarId === '') {
+            patch.calendarId = null;
+        } else {
+            const requested = typeof b.calendarId === 'string' ? b.calendarId.trim() : '';
+            try {
+                const resolved = await linkedCalendarService.resolveWritable(Number(req.user.id), requested);
+                if (!resolved) {
+                    res.status(400).json({ error: 'Calendrier non lié à votre agenda' });
+                    return;
+                }
+                patch.calendarId = resolved === 'primary' ? null : resolved;
+            } catch (err) {
+                if (err instanceof LinkedCalendarReadOnlyError) {
+                    res.status(400).json({ error: err.message });
+                    return;
+                }
+                throw err;
+            }
+        }
     }
 
     const settings = await bookingService.update(Number(req.user.id), patch);
@@ -453,7 +477,15 @@ export async function postBooking(req: Request, res: Response): Promise<void> {
         return;
     }
     try {
-        const booked = await bookingService.book(settings, start, { firstName, lastName, phone, email, note });
+        // Lien envoyé au candidat : `?cal=<clé>` cible un calendrier secondaire de l'hôte.
+        const calendarKey =
+            typeof req.query.cal === 'string' ? req.query.cal : typeof b.cal === 'string' ? b.cal : undefined;
+        const booked = await bookingService.book(
+            settings,
+            start,
+            { firstName, lastName, phone, email, note },
+            calendarKey,
+        );
         res.status(201).json({ booked });
     } catch (err) {
         if (err instanceof SlotUnavailableError) {

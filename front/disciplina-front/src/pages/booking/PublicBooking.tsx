@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { IconAlert, IconCalendar, IconCheck, IconChevronLeft, IconChevronRight, IconClock, IconLoader } from '@/components/ui/icons'
 import {
   fetchPublicBooking, fetchPublicSlots, createBooking,
@@ -16,6 +16,10 @@ function addDays(d: Date, n: number): Date {
 
 export default function PublicBooking() {
   const { slug = '' } = useParams()
+  // Lien « proposer un entretien » d'un calendrier lié : le rendez-vous réservé
+  // doit atterrir sur ce calendrier (`?cal=<clé opaque>`).
+  const [searchParams] = useSearchParams()
+  const calendarKey = searchParams.get('cal')?.trim() || undefined
   const [info, setInfo] = useState<PublicBookingInfo | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [day, setDay] = useState(() => new Date())
@@ -125,7 +129,7 @@ export default function PublicBooking() {
           {/* Formulaire de réservation */}
           <div className="border-t border-[var(--ds-border)] pt-6 md:border-l md:border-t-0 md:pl-6 md:pt-0">
             {selected ? (
-              <BookingForm slug={slug} slot={selected} onDone={setConfirmed} />
+              <BookingForm slug={slug} slot={selected} calendarKey={calendarKey} onDone={setConfirmed} />
             ) : (
               <div className="flex h-full items-center justify-center text-center text-[13px] text-[var(--ds-text-subtle)]">
                 Sélectionnez un créneau pour réserver.
@@ -138,7 +142,9 @@ export default function PublicBooking() {
   )
 }
 
-function BookingForm({ slug, slot, onDone }: { slug: string; slot: Slot; onDone: (s: Slot) => void }) {
+function BookingForm({ slug, slot, calendarKey, onDone }: {
+  slug: string; slot: Slot; calendarKey?: string; onDone: (s: Slot) => void
+}) {
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [phone, setPhone] = useState('')
@@ -158,6 +164,7 @@ function BookingForm({ slug, slot, onDone }: { slug: string; slot: Slot; onDone:
     try {
       const booked = await createBooking(slug, {
         start: slot.start,
+        calendarKey,
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         phone: cleanPhone,

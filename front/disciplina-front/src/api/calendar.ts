@@ -26,10 +26,19 @@ export interface CalendarEvent {
   /** Marqué comme entretien (compté dans les KPI RH). */
   isInterview?: boolean;
   /**
+   * Calendrier Google d'origine : `primary` ou l'id d'un calendrier secondaire lié
+   * (#1288). Les créneaux des calendriers liés sont en lecture seule.
+   */
+  calendarId?: string;
+  /** Identifiant iCal : identique pour un même rendez-vous présent dans deux calendriers. */
+  iCalUID?: string;
+  /**
    * Créneau occupé par l'entretien d'un RH du même secteur (#1241) : il bloque
    * l'agenda mais ne s'édite pas depuis ici (la présence reste modifiable).
    */
   isOccupation?: boolean;
+  /** Calendrier Google de l'événement d'origine d'un créneau occupé. */
+  sourceCalendarId?: string;
   /** RH dont l'entretien occupe le créneau (absent pour ses propres créneaux). */
   occupationOwnerName?: string;
   /** RH propriétaire de l'entretien occupant le créneau (cible des actions de présence). */
@@ -84,6 +93,29 @@ export interface CalendarUser {
   sectors: string[];
   connected: boolean;
   isSelf: boolean;
+  /** Calendriers Google secondaires liés par l'utilisateur (seulement pour soi). */
+  sources?: CalendarSource[];
+}
+
+/** Calendrier Google secondaire lié à l'agenda interne. */
+export interface CalendarSource {
+  calendarId: string;
+  label: string;
+  color: string | null;
+  /** `owner`/`writer` = peut recevoir des créneaux ; `reader` = affichage seul. */
+  accessRole: string;
+  /** Clé opaque des liens de réservation (`?cal=…`). */
+  shareKey: string;
+}
+
+/** Entrée de `calendarList.list` : un calendrier du compte Google connecté. */
+export interface AvailableCalendar {
+  id: string;
+  summary: string;
+  color: string | null;
+  /** `owner` | `writer` | `reader` | `freeBusyReader`. */
+  accessRole: string;
+  primary: boolean;
 }
 
 export class CalendarNotConnectedError extends Error {}
@@ -121,28 +153,35 @@ export async function fetchCalendarEvents(
   return data.events;
 }
 
-/** `?userId=` cible l'agenda d'un autre RH/responsable (défaut : le sien). */
-function ownerQuery(ownerId?: number): string {
-  return ownerId != null ? `?userId=${ownerId}` : '';
+/**
+ * `?userId=` cible l'agenda d'un autre RH/responsable (défaut : le sien) ;
+ * `?calendarId=` cible un calendrier secondaire lié (défaut : principal).
+ */
+function ownerQuery(ownerId?: number, calendarId?: string): string {
+  const params = new URLSearchParams();
+  if (ownerId != null) params.set('userId', String(ownerId));
+  if (calendarId && calendarId !== 'primary') params.set('calendarId', calendarId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
 }
 
-export async function createCalendarEvent(input: CalendarEventInput, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events${ownerQuery(ownerId)}`, { method: 'POST', body: JSON.stringify(input) });
+export async function createCalendarEvent(input: CalendarEventInput, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events${ownerQuery(ownerId, calendarId)}`, { method: 'POST', body: JSON.stringify(input) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
-export async function updateCalendarEvent(id: string, input: CalendarEventInput, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify(input) });
+export async function updateCalendarEvent(id: string, input: CalendarEventInput, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify(input) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
-export async function deleteCalendarEvent(id: string, ownerId?: number): Promise<void> {
-  await calFetch(`/events/${id}${ownerQuery(ownerId)}`, { method: 'DELETE' });
+export async function deleteCalendarEvent(id: string, ownerId?: number, calendarId?: string): Promise<void> {
+  await calFetch(`/events/${id}${ownerQuery(ownerId, calendarId)}`, { method: 'DELETE' });
 }
 
 /** Marque la présence de l'invité. 'noshow' déclenche un mail de relance avec le lien de réservation. */
-export async function setEventAttendance(id: string, status: Attendance, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}/attendance${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+export async function setEventAttendance(id: string, status: Attendance, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}/attendance${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
   return ((await res.json()) as { event: CalendarEvent }).event;
 }
 
@@ -150,7 +189,24 @@ export async function setEventAttendance(id: string, status: Attendance, ownerId
  * « Reporté » d'un entretien : déplace le créneau à la nouvelle date/heure (`start`/`end`
  * ISO) puis le marque reporté côté serveur.
  */
-export async function reportCalendarEvent(id: string, start: string, end: string, ownerId?: number): Promise<CalendarEvent> {
-  const res = await calFetch(`/events/${id}/report${ownerQuery(ownerId)}`, { method: 'PATCH', body: JSON.stringify({ start, end }) });
+export async function reportCalendarEvent(id: string, start: string, end: string, ownerId?: number, calendarId?: string): Promise<CalendarEvent> {
+  const res = await calFetch(`/events/${id}/report${ownerQuery(ownerId, calendarId)}`, { method: 'PATCH', body: JSON.stringify({ start, end }) });
   return ((await res.json()) as { event: CalendarEvent }).event;
+}
+
+/** Calendriers du compte Google connecté, pour le sélecteur « ajouter un calendrier ». */
+export async function fetchAvailableCalendars(): Promise<AvailableCalendar[]> {
+  const res = await calFetch('/calendars');
+  return ((await res.json()) as { calendars: AvailableCalendar[] }).calendars;
+}
+
+/** Lie un calendrier secondaire du compte (affiché ensuite en lecture seule). */
+export async function addCalendarSource(calendarId: string): Promise<CalendarSource> {
+  const res = await calFetch('/sources', { method: 'POST', body: JSON.stringify({ calendarId }) });
+  return ((await res.json()) as { source: CalendarSource }).source;
+}
+
+/** Délie un calendrier secondaire. */
+export async function removeCalendarSource(calendarId: string): Promise<void> {
+  await calFetch(`/sources/${encodeURIComponent(calendarId)}`, { method: 'DELETE' });
 }

@@ -21,6 +21,8 @@ export interface SlotOccupationInput {
     source: SlotOccupationSource;
     /** Événement Google d'origine (posé depuis l'agenda ou par la page publique). */
     sourceEventId?: string | null;
+    /** Calendrier Google de l'événement d'origine (`primary` ou calendrier lié). */
+    sourceCalendarId?: string;
 }
 
 export interface SlotOccupation {
@@ -34,6 +36,8 @@ export interface SlotOccupation {
     label: string;
     source: SlotOccupationSource;
     sourceEventId: string | null;
+    /** Calendrier Google de l'événement d'origine : les ids sont propres à un calendrier. */
+    sourceCalendarId: string;
 }
 
 interface SlotOccupationRow {
@@ -46,6 +50,7 @@ interface SlotOccupationRow {
     label: string;
     source: SlotOccupationSource;
     source_event_id: string | null;
+    source_calendar_id: string;
 }
 
 /**
@@ -60,7 +65,7 @@ const SHARES_SECTOR = `EXISTS (
     WHERE mine.user_id = ? AND theirs.user_id = o.owner_user_id
 )`;
 
-const OCCUPATION_COLUMNS = `o.id, o.owner_user_id, o.label, o.source, o.source_event_id,
+const OCCUPATION_COLUMNS = `o.id, o.owner_user_id, o.label, o.source, o.source_event_id, o.source_calendar_id,
     CONCAT_WS(' ', u.first_name, u.last_name) AS owner_name,
     DATE_FORMAT(o.start_at, '%Y-%m-%dT%H:%i:%s.000Z') AS start_at,
     DATE_FORMAT(o.end_at, '%Y-%m-%dT%H:%i:%s.000Z') AS end_at`;
@@ -75,6 +80,7 @@ function toOccupation(row: SlotOccupationRow): SlotOccupation {
         label: row.label,
         source: row.source,
         sourceEventId: row.source_event_id,
+        sourceCalendarId: row.source_calendar_id,
     };
 }
 
@@ -148,13 +154,14 @@ export class SlotOccupationRepository {
      */
     async upsert(input: SlotOccupationInput): Promise<void> {
         await query(
-            `INSERT INTO calendar_slot_occupations (owner_user_id, start_at, end_at, label, source, source_event_id)
-             VALUES (?, ?, ?, ?, ?, ?)
+            `INSERT INTO calendar_slot_occupations (owner_user_id, start_at, end_at, label, source, source_event_id, source_calendar_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
                  end_at = VALUES(end_at),
                  label = VALUES(label),
                  source = IF(VALUES(source_event_id) IS NULL AND source_event_id IS NOT NULL, source, VALUES(source)),
-                 source_event_id = COALESCE(VALUES(source_event_id), source_event_id)`,
+                 source_event_id = COALESCE(VALUES(source_event_id), source_event_id),
+                 source_calendar_id = IF(VALUES(source_event_id) IS NULL AND source_event_id IS NOT NULL, source_calendar_id, VALUES(source_calendar_id))`,
             [
                 input.ownerUserId,
                 toSqlUtc(input.start),
@@ -162,6 +169,7 @@ export class SlotOccupationRepository {
                 input.label.slice(0, 255),
                 input.source,
                 input.sourceEventId ?? null,
+                input.sourceCalendarId ?? 'primary',
             ],
         );
     }
@@ -171,12 +179,12 @@ export class SlotOccupationRepository {
      * `calendar_slot_occupations` n'existe que pour un entretien : c'est la source
      * de vérité quand le marqueur `isInterview` de l'événement fait défaut.
      */
-    async hasForEvent(ownerUserId: number, sourceEventId: string): Promise<boolean> {
+    async hasForEvent(ownerUserId: number, sourceEventId: string, sourceCalendarId = 'primary'): Promise<boolean> {
         const rows = await query<{ one: number }[]>(
             `SELECT 1 AS one FROM calendar_slot_occupations
-             WHERE owner_user_id = ? AND source_event_id = ?
+             WHERE owner_user_id = ? AND source_event_id = ? AND source_calendar_id = ?
              LIMIT 1`,
-            [ownerUserId, sourceEventId],
+            [ownerUserId, sourceEventId, sourceCalendarId],
         );
         return rows.length > 0;
     }
@@ -187,13 +195,18 @@ export class SlotOccupationRepository {
      * cet horaire — même en « autre » — matérialise cet entretien : la présence et
      * le report doivent rester disponibles. Renvoie true si un rattachement a eu lieu.
      */
-    async linkEventAtStart(ownerUserId: number, startIso: string, sourceEventId: string): Promise<boolean> {
+    async linkEventAtStart(
+        ownerUserId: number,
+        startIso: string,
+        sourceEventId: string,
+        sourceCalendarId = 'primary',
+    ): Promise<boolean> {
         const result = await query<{ affectedRows: number }>(
             `UPDATE calendar_slot_occupations
-             SET source_event_id = ?
+             SET source_event_id = ?, source_calendar_id = ?
              WHERE owner_user_id = ? AND start_at = ?
                AND source = 'EXTERNAL_INTERVIEW' AND source_event_id IS NULL`,
-            [sourceEventId, ownerUserId, toSqlUtc(startIso)],
+            [sourceEventId, sourceCalendarId, ownerUserId, toSqlUtc(startIso)],
         );
         return result.affectedRows > 0;
     }
@@ -203,15 +216,15 @@ export class SlotOccupationRepository {
      * `(owner, start)` étant la clé, l'ancienne ligne survivrait à l'upsert.
      */
     async replaceForEvent(input: SlotOccupationInput & { sourceEventId: string }): Promise<void> {
-        await this.deleteForEvent(input.ownerUserId, input.sourceEventId);
+        await this.deleteForEvent(input.ownerUserId, input.sourceEventId, input.sourceCalendarId ?? 'primary');
         await this.upsert(input);
     }
 
     /** Retire le créneau d'un événement supprimé ou repassé en « autre » type. */
-    async deleteForEvent(ownerUserId: number, sourceEventId: string): Promise<void> {
-        await query('DELETE FROM calendar_slot_occupations WHERE owner_user_id = ? AND source_event_id = ?', [
-            ownerUserId,
-            sourceEventId,
-        ]);
+    async deleteForEvent(ownerUserId: number, sourceEventId: string, sourceCalendarId = 'primary'): Promise<void> {
+        await query(
+            'DELETE FROM calendar_slot_occupations WHERE owner_user_id = ? AND source_event_id = ? AND source_calendar_id = ?',
+            [ownerUserId, sourceEventId, sourceCalendarId],
+        );
     }
 }

@@ -19,9 +19,10 @@ import { useNavigate } from 'react-router-dom'
 import CandidateQuickCreateModal from '@/components/rh/CandidateQuickCreateModal'
 import {
   fetchCalendarEvents, fetchCalendarUsers, createCalendarEvent, updateCalendarEvent, deleteCalendarEvent,
-  setEventAttendance, reportCalendarEvent,
-  CalendarNotConnectedError, calendarHex,
-  type CalendarEvent, type CalendarEventInput, type CalendarUser, type Attendance,
+  setEventAttendance, reportCalendarEvent, fetchAvailableCalendars, addCalendarSource, removeCalendarSource,
+  CalendarNotConnectedError, calendarHex, DEFAULT_CALENDAR_HEX,
+  type CalendarEvent, type CalendarEventInput, type CalendarUser, type CalendarSource, type AvailableCalendar,
+  type Attendance,
 } from '@/api/calendar'
 import SegmentedControl from '@/components/ui/SegmentedControl'
 import ChipGroup from '@/components/ui/ChipGroup'
@@ -38,6 +39,11 @@ const OCCUPATION_HEX = '#6B7280'
  * violet = reporté, noir = décliné, bleu = défaut ; gris = créneau bloqué par un collègue. */
 function displayHex(e: OwnedEvent): string {
   return e.isOccupation ? OCCUPATION_HEX : calendarHex(e.attendance)
+}
+
+/** Le calendrier accepte-t-il des créneaux ? (rôle Google `owner`/`writer`) */
+function isWritableSource(source: CalendarSource): boolean {
+  return source.accessRole === 'owner' || source.accessRole === 'writer'
 }
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
@@ -253,16 +259,38 @@ export default function Calendrier() {
   // Multi-agendas : liste des RH/responsables + ceux affichés.
   const [users, setUsers] = useState<CalendarUser[]>([])
   const [visible, setVisible] = useState<Set<number>>(new Set())
+  // Calendriers secondaires liés à MON compte Google (#1288), et ceux affichés.
+  const [showCalendars, setShowCalendars] = useState(false)
+  const [visibleSources, setVisibleSources] = useState<Set<string>>(new Set())
+  // Calendriers déjà vus : un calendrier nouvellement lié s'affiche par défaut sans
+  // réactiver ceux que l'utilisateur a décochés.
+  const seenSources = useRef<Set<string>>(new Set())
 
-  const loadUsers = useCallback(async () => {
+  const loadUsers = useCallback(async (preserveSelection = false) => {
     try {
       const list = await fetchCalendarUsers()
       setUsers(list)
       // Par défaut : son propre agenda + ceux des collègues partageant ≥ 1 secteur (connectés).
-      const self = list.find((u) => u.isSelf)
-      const selfSectors = new Set(self?.sectors ?? [])
-      const sameSector = (u: CalendarUser) => (u.sectors ?? []).some((s) => selfSectors.has(s))
-      setVisible(new Set(list.filter((u) => u.connected && (u.isSelf || sameSector(u))).map((u) => u.id)))
+      // Après l'ajout/retrait d'un calendrier lié, on conserve la sélection en cours.
+      if (!preserveSelection) {
+        const self = list.find((u) => u.isSelf)
+        const selfSectors = new Set(self?.sectors ?? [])
+        const sameSector = (u: CalendarUser) => (u.sectors ?? []).some((s) => selfSectors.has(s))
+        setVisible(new Set(list.filter((u) => u.connected && (u.isSelf || sameSector(u))).map((u) => u.id)))
+      }
+      // Calendriers liés : tous affichés au premier chargement, puis on respecte les choix.
+      const selfSources = list.find((u) => u.isSelf)?.sources ?? []
+      const sourceIds = new Set(selfSources.map((s) => s.calendarId))
+      setVisibleSources((prev) => {
+        const next = new Set([...prev].filter((id) => sourceIds.has(id)))
+        for (const id of sourceIds) {
+          if (!seenSources.current.has(id)) {
+            seenSources.current.add(id)
+            next.add(id)
+          }
+        }
+        return next
+      })
     } catch {
       /* géré via état notConnected au chargement des events */
     }
@@ -289,6 +317,16 @@ export default function Calendrier() {
       return next
     })
 
+  const toggleSource = (calendarId: string) =>
+    setVisibleSources((prev) => {
+      const next = new Set(prev)
+      if (next.has(calendarId)) next.delete(calendarId)
+      else next.add(calendarId)
+      return next
+    })
+
+  const selfSources = users.find((u) => u.isSelf)?.sources ?? []
+
   const range = useMemo(() => {
     if (view === 'month') {
       const grid = buildMonthGrid(cursor.getFullYear(), cursor.getMonth())
@@ -301,6 +339,12 @@ export default function Calendrier() {
   }, [view, cursor])
 
   const visibleKey = useMemo(() => [...visible].sort().join(','), [visible])
+
+  /** Masque les créneaux des calendriers liés que l'utilisateur a décochés. */
+  const keepSource = useCallback(
+    (e: CalendarEvent) => !e.calendarId || e.calendarId === 'primary' || visibleSources.has(e.calendarId),
+    [visibleSources],
+  )
 
   const load = useCallback(async () => {
     const ids = visibleKey ? visibleKey.split(',').map(Number) : []
@@ -372,15 +416,19 @@ export default function Calendrier() {
     return map
   }, [blocks])
 
+  // Événements affichés : on masque les calendriers liés décochés sans refaire
+  // d'appel Google à chaque case cochée.
+  const displayEvents = useMemo(() => events.filter(keepSource), [events, keepSource])
+
   const eventsByDay = useMemo(() => {
     const map = new Map<string, OwnedEvent[]>()
-    for (const e of events) {
+    for (const e of displayEvents) {
       const key = eventDate(e).toDateString()
       const list = map.get(key)
       if (list) list.push(e); else map.set(key, [e])
     }
     return map
-  }, [events])
+  }, [displayEvents])
 
   const shift = (delta: number) =>
     setCursor((c) => (view === 'month' ? new Date(c.getFullYear(), c.getMonth() + delta, 1) : addDays(c, delta * 7)))
@@ -448,11 +496,11 @@ export default function Calendrier() {
 
   const matchedEvents = useMemo(() => {
     if (!normalizedQuery) return []
-    const source = searchFetched ? searchEvents : events
+    const source = searchFetched ? searchEvents : displayEvents
     return [...source]
-      .filter((e) => matchesAttendeeQuery(e, normalizedQuery))
+      .filter((e) => matchesAttendeeQuery(e, normalizedQuery) && keepSource(e))
       .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime())
-  }, [events, searchEvents, searchFetched, normalizedQuery])
+  }, [displayEvents, searchEvents, searchFetched, normalizedQuery, keepSource])
   // Highlight only entries currently visible in the calendar grid.
   const matchedIds = useMemo(() => {
     if (!normalizedQuery) return new Set<string>()
@@ -627,7 +675,7 @@ export default function Calendrier() {
                     const attendeeLabel = [attendeeFullName(e) || undefined, e.attendeeEmail].filter(Boolean).join(' · ')
                     return (
                       <button
-                        key={`${e.ownerId}-${e.id}`}
+                        key={`${e.ownerId}-${e.calendarId ?? 'primary'}-${e.id}`}
                         onClick={() => jumpToEvent(e)}
                         className="flex w-full flex-col gap-0.5 border-b border-[var(--ds-border)] px-4 py-2.5 text-left last:border-0 hover:bg-[var(--ds-warning-bg)]"
                       >
@@ -644,7 +692,16 @@ export default function Calendrier() {
             )}
           </div>
           <div className="flex min-h-0 flex-1 gap-4">
-          <AgendasPanel users={users} visible={visible} onToggle={toggleUser} onToggleGroup={toggleGroup} />
+          <AgendasPanel
+            users={users}
+            visible={visible}
+            onToggle={toggleUser}
+            onToggleGroup={toggleGroup}
+            sources={selfSources}
+            visibleSources={visibleSources}
+            onToggleSource={toggleSource}
+            onManageCalendars={() => setShowCalendars(true)}
+          />
           <div className="relative flex-1 overflow-hidden rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface)]">
             {loading && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--ds-surface)] backdrop-blur-[1px]">
@@ -675,6 +732,9 @@ export default function Calendrier() {
           event={detail}
           isOwn={detail.ownerId === selfId}
           ownerName={(() => { const u = users.find((u) => u.id === detail.ownerId); return u ? `${u.firstName} ${u.lastName}`.trim() : undefined })()}
+          linkedLabel={detail.calendarId && detail.calendarId !== 'primary'
+            ? selfSources.find((s) => s.calendarId === detail.calendarId)?.label
+            : undefined}
           onClose={() => setDetail(null)}
           onEdit={() => { setEditing({ event: detail, ownerId: detail.ownerId }); setDetail(null) }}
           onAttendance={(e) => { setDetail((d) => (d ? { ...d, ...e } : d)); void load() }}
@@ -706,6 +766,12 @@ export default function Calendrier() {
         />
       )}
       {showBooking && <BookingSettingsModal onClose={() => setShowBooking(false)} />}
+      {showCalendars && (
+        <LinkedCalendarsModal
+          onClose={() => setShowCalendars(false)}
+          onChanged={() => { void loadUsers(true); void load() }}
+        />
+      )}
       {showBlocks && (
         <DayBlocksModal
           users={users}
@@ -728,14 +794,19 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  // Calendriers liés modifiables : cible possible des rendez-vous réservés.
+  const [sources, setSources] = useState<CalendarSource[]>([])
   const mailTemplates = useRhMailTemplatesStore((s) => s.templates)
   const loadMailTemplates = useRhMailTemplatesStore((s) => s.load)
 
   useEffect(() => { loadMailTemplates() }, [loadMailTemplates])
 
   useEffect(() => {
-    fetchMyBookingSettings()
-      .then(setSettings)
+    Promise.all([fetchMyBookingSettings(), fetchCalendarUsers()])
+      .then(([settings, list]) => {
+        setSettings(settings)
+        setSources((list.find((u) => u.isSelf)?.sources ?? []).filter(isWritableSource))
+      })
       .catch((e) => setErr(e instanceof Error ? e.message : 'Erreur'))
       .finally(() => setLoading(false))
   }, [])
@@ -778,6 +849,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
         confirmationSubject: settings.confirmationSubject, confirmationBody: settings.confirmationBody,
         propositionSubject: settings.propositionSubject, propositionBody: settings.propositionBody,
         postponeSubject: settings.postponeSubject, postponeBody: settings.postponeBody,
+        calendarId: settings.calendarId,
       })
       setSettings(updated)
       onClose()
@@ -786,9 +858,18 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
+  // Lien copié : cible le calendrier configuré (`?cal=`), pour que le candidat
+  // réserve directement au bon endroit même si le réglage change plus tard.
+  const publicUrl = settings
+    ? bookingPublicUrl(
+        settings.slug,
+        sources.find((source) => source.calendarId === settings.calendarId)?.shareKey,
+      )
+    : ''
+
   const copyLink = async () => {
     if (!settings) return
-    await navigator.clipboard.writeText(bookingPublicUrl(settings.slug))
+    await navigator.clipboard.writeText(publicUrl)
     setCopied(true); setTimeout(() => setCopied(false), 1800)
   }
 
@@ -810,7 +891,7 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
             <div className="rounded-xl bg-purple-light/40 p-3">
               <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-purple">Lien public</p>
               <div className="flex items-center gap-2">
-                <input readOnly value={bookingPublicUrl(settings.slug)}
+                <input readOnly value={publicUrl}
                   className="flex-1 truncate rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] px-3 py-2 text-[12px] text-[var(--ds-text-muted)] outline-none" />
                 <button onClick={copyLink} className="flex items-center gap-1.5 rounded-lg bg-purple px-3 py-2 text-[12px] font-bold text-white hover:bg-purple-dark">
                   {copied ? <IconCheck width={14} height={14} /> : <IconCopy width={14} height={14} />} {copied ? 'Copié' : 'Copier'}
@@ -841,6 +922,23 @@ function BookingSettingsModal({ onClose }: { onClose: () => void }) {
               </Field>
               <Field label="Horizon max (jours)">
                 <input type="number" min={1} max={365} value={settings.maxDaysAhead} onChange={(e) => patch({ maxDaysAhead: Number(e.target.value) })} className={inputCls} />
+              </Field>
+              <Field label="Calendrier des réservations" className="col-span-2">
+                <select
+                  value={settings.calendarId ?? 'primary'}
+                  onChange={(e) => patch({ calendarId: e.target.value === 'primary' ? null : e.target.value })}
+                  className={inputCls}
+                  aria-label="Calendrier des rendez-vous réservés"
+                >
+                  <option value="primary">Agenda principal</option>
+                  {sources.map((source) => (
+                    <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ds-text-subtle)]">
+                  Les rendez-vous pris via le lien public sont posés sur ce calendrier.
+                  Les disponibilités tiennent compte de tous vos calendriers liés.
+                </p>
               </Field>
             </div>
 
@@ -1570,6 +1668,31 @@ function AgendaRow({ user, visible, onToggle }: {
   )
 }
 
+/** Calendrier Google secondaire lié (lecture seule), sous l'agenda de son propriétaire. */
+function SourceRow({ source, checked, onToggle }: {
+  source: CalendarSource; checked: boolean; onToggle: () => void
+}) {
+  const hex = source.color || calendarHex(undefined)
+  return (
+    <button
+      onClick={onToggle}
+      title={`Calendrier Google lié « ${source.label} »${isWritableSource(source) ? '' : ' — lecture seule'}`}
+      className="ml-5 flex items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--ds-surface-sunken)]"
+    >
+      <span
+        className="flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded border-2"
+        style={{ borderColor: hex, backgroundColor: checked ? hex : 'transparent' }}
+      >
+        {checked && <span className="h-1 w-1 rounded-sm bg-[var(--ds-surface)]" />}
+      </span>
+      <span className="truncate text-[12px] font-semibold text-[var(--ds-text-muted)]">{source.label}</span>
+      {!isWritableSource(source) && (
+        <IconLock width={11} height={11} className="flex-shrink-0 text-[var(--ds-text-subtle)]" aria-label="Lecture seule" />
+      )}
+    </button>
+  )
+}
+
 function GroupCheckbox({ connectedIds, visible, onToggleGroup }: {
   connectedIds: number[]; visible: Set<number>; onToggleGroup: (ids: number[]) => void
 }) {
@@ -1587,9 +1710,11 @@ function GroupCheckbox({ connectedIds, visible, onToggleGroup }: {
   )
 }
 
-function AgendaGroup({ label, users, visible, onToggle, onToggleGroup, defaultCollapsed }: {
+function AgendaGroup({ label, users, visible, onToggle, onToggleGroup, sources, visibleSources, onToggleSource, defaultCollapsed }: {
   label: string; users: CalendarUser[]; visible: Set<number>
-  onToggle: (id: number) => void; onToggleGroup: (ids: number[]) => void; defaultCollapsed: boolean
+  onToggle: (id: number) => void; onToggleGroup: (ids: number[]) => void
+  sources: CalendarSource[]; visibleSources: Set<string>; onToggleSource: (calendarId: string) => void
+  defaultCollapsed: boolean
 }) {
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed)
   const ordered = [...users].sort((a, b) => (a.isSelf === b.isSelf ? a.firstName.localeCompare(b.firstName) : a.isSelf ? -1 : 1))
@@ -1609,19 +1734,35 @@ function AgendaGroup({ label, users, visible, onToggle, onToggleGroup, defaultCo
       </div>
       {!isCollapsed && (
         <div className="flex flex-col gap-0.5">
-          {ordered.map((u) => <AgendaRow key={u.id} user={u} visible={visible} onToggle={onToggle} />)}
+          {ordered.map((u) => (
+            <div key={u.id}>
+              <AgendaRow user={u} visible={visible} onToggle={onToggle} />
+              {/* Calendriers secondaires : ils n'existent que pour soi. */}
+              {u.isSelf && sources.map((source) => (
+                <SourceRow
+                  key={source.calendarId}
+                  source={source}
+                  checked={visibleSources.has(source.calendarId)}
+                  onToggle={() => onToggleSource(source.calendarId)}
+                />
+              ))}
+            </div>
+          ))}
         </div>
       )}
     </div>
   )
 }
 
-function AgendasPanel({ users, visible, onToggle, onToggleGroup }: {
+function AgendasPanel({ users, visible, onToggle, onToggleGroup, sources, visibleSources, onToggleSource, onManageCalendars }: {
   users: CalendarUser[]; visible: Set<number>; onToggle: (id: number) => void; onToggleGroup: (ids: number[]) => void
+  sources: CalendarSource[]; visibleSources: Set<string>; onToggleSource: (calendarId: string) => void
+  onManageCalendars: () => void
 }) {
   const region = useRegionStore((s) => s.region)
   const { userSectors: sectors } = useSectors()
   const withoutSector = users.filter((u) => u.sectors.length === 0)
+  const selfConnected = users.find((u) => u.isSelf)?.connected ?? false
   return (
     <aside className="w-56 flex-shrink-0 overflow-y-auto rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-3">
       {sectors.map((sector) => (
@@ -1632,6 +1773,9 @@ function AgendasPanel({ users, visible, onToggle, onToggleGroup }: {
           visible={visible}
           onToggle={onToggle}
           onToggleGroup={onToggleGroup}
+          sources={sources}
+          visibleSources={visibleSources}
+          onToggleSource={onToggleSource}
           defaultCollapsed={false}
         />
       ))}
@@ -1641,10 +1785,150 @@ function AgendasPanel({ users, visible, onToggle, onToggleGroup }: {
         visible={visible}
         onToggle={onToggle}
         onToggleGroup={onToggleGroup}
+        sources={sources}
+        visibleSources={visibleSources}
+        onToggleSource={onToggleSource}
         defaultCollapsed={false}
       />
+      {selfConnected && (
+        <button
+          onClick={onManageCalendars}
+          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--ds-border)] px-2 py-1.5 text-[12px] font-bold text-[var(--ds-text-subtle)] transition-colors hover:border-purple hover:text-purple"
+        >
+          <IconPlus width={12} height={12} /> Ajouter un calendrier
+        </button>
+      )}
       {users.length === 0 && <p className="px-1 text-[12px] text-[var(--ds-text-subtle)]">Aucun agenda</p>}
     </aside>
+  )
+}
+
+/**
+ * « Ajouter un calendrier » (#1288) : liste les calendriers du compte Google
+ * connecté — secondaires possédés, ou partagés avec le compte / l'une de ses
+ * adresses alias (ex. boîte générique « recrutement@ ») — et permet de les
+ * lier ou de les délier. Les calendriers liés sont affichés en lecture seule.
+ */
+function LinkedCalendarsModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const [available, setAvailable] = useState<AvailableCalendar[] | null>(null)
+  const [linked, setLinked] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [notConnected, setNotConnected] = useState(false)
+  const { connectGoogle, isLoading: isConnecting } = useGoogleOAuthPopup()
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([fetchAvailableCalendars(), fetchCalendarUsers()])
+      .then(([calendars, list]) => {
+        if (cancelled) return
+        setAvailable(calendars)
+        const self = list.find((u) => u.isSelf)
+        setLinked(new Set((self?.sources ?? []).map((s) => s.calendarId)))
+      })
+      .catch((e) => {
+        if (cancelled) return
+        if (e instanceof CalendarNotConnectedError) setNotConnected(true)
+        else setErr(e instanceof Error ? e.message : 'Erreur')
+        setAvailable([])
+      })
+    return () => { cancelled = true }
+  }, [])
+
+  const toggle = async (calendar: AvailableCalendar) => {
+    setBusy(calendar.id); setErr(null)
+    try {
+      if (linked.has(calendar.id)) {
+        await removeCalendarSource(calendar.id)
+        setLinked((prev) => { const next = new Set(prev); next.delete(calendar.id); return next })
+      } else {
+        await addCalendarSource(calendar.id)
+        setLinked((prev) => new Set(prev).add(calendar.id))
+      }
+      onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Erreur')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // Le calendrier principal est toujours affiché ; un `freeBusyReader` ne donne pas
+  // accès aux événements, donc rien à afficher.
+  const selectable = (available ?? []).filter((c) => !c.primary && c.accessRole !== 'freeBusyReader')
+  // Liens devenus invisibles côté Google (accès retiré, calendrier supprimé) :
+  // on les garde listés pour pouvoir les retirer.
+  const availableIds = new Set((available ?? []).map((c) => c.id))
+  const missing = [...linked]
+    .filter((id) => !availableIds.has(id))
+    .map((id): AvailableCalendar => ({ id, summary: id, color: null, accessRole: 'reader', primary: false }))
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+      <div className="w-full max-w-lg rounded-2xl bg-[var(--ds-surface)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-1 flex items-start justify-between gap-3">
+          <h2 className="text-[17px] font-extrabold text-[var(--ds-text)]">Ajouter un calendrier</h2>
+          <button onClick={onClose} className="rounded-lg p-1 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)]" aria-label="Fermer">
+            <IconClose width={16} height={16} />
+          </button>
+        </div>
+        <p className="mb-4 text-[12px] leading-relaxed text-[var(--ds-text-subtle)]">
+          Les autres calendriers de votre compte Google s’affichent ici, y compris ceux partagés avec une adresse
+          alias (boîte générique de recrutement, par exemple). Ils restent en <strong>lecture seule</strong> :
+          les créneaux s’y modifient dans Google Calendar.
+        </p>
+        {notConnected ? (
+          <div className="flex flex-col items-start gap-3 rounded-xl bg-[var(--ds-surface-sunken)] p-3">
+            <p className="text-[13px] text-[var(--ds-text-muted)]">Connectez votre compte Google pour lister vos calendriers.</p>
+            <button
+              onClick={() => void connectGoogle()}
+              disabled={isConnecting}
+              className="rounded-lg bg-purple px-3 py-2 text-[13px] font-bold text-white hover:bg-purple-dark disabled:opacity-60"
+            >
+              {isConnecting ? 'Connexion…' : 'Connecter Google'}
+            </button>
+          </div>
+        ) : available === null ? (
+          <div className="flex items-center justify-center gap-2 px-2 py-8 text-[13px] text-[var(--ds-text-subtle)]">
+            <IconLoader width={16} height={16} className="animate-spin" /> Chargement…
+          </div>
+        ) : selectable.length === 0 && missing.length === 0 ? (
+          <p className="rounded-xl bg-[var(--ds-surface-sunken)] px-3 py-3 text-[13px] text-[var(--ds-text-subtle)]">
+            Aucun autre calendrier disponible sur ce compte Google.
+          </p>
+        ) : (
+          <div className="max-h-80 space-y-1 overflow-y-auto">
+            {[...selectable, ...missing].map((calendar) => {
+              const isLinked = linked.has(calendar.id)
+              return (
+                <div key={calendar.id} className="flex items-center gap-3 rounded-xl border border-[var(--ds-border)] px-3 py-2.5">
+                  <span
+                    className="h-3 w-3 flex-shrink-0 rounded-sm"
+                    style={{ backgroundColor: calendar.color || DEFAULT_CALENDAR_HEX }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-semibold text-[var(--ds-text)]">{calendar.summary}</p>
+                    <p className="truncate text-[11px] text-[var(--ds-text-subtle)]">{calendar.id}</p>
+                  </div>
+                  <button
+                    onClick={() => void toggle(calendar)}
+                    disabled={busy !== null}
+                    className={`flex flex-shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-bold transition-colors disabled:opacity-60 ${isLinked ? 'border border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:bg-[var(--ds-surface-sunken)]' : 'bg-purple text-white hover:bg-purple-dark'}`}
+                  >
+                    {busy === calendar.id && <IconLoader width={13} height={13} className="animate-spin" />}
+                    {isLinked ? 'Retirer' : 'Ajouter'}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {err && <p className="mt-3 text-[12px] text-[var(--ds-danger)]">{err}</p>}
+        <div className="mt-5 flex justify-end">
+          <button onClick={onClose} className="rounded-lg px-3 py-2 text-[13px] font-bold text-[var(--ds-text-subtle)] hover:text-[var(--ds-text-muted)]">Fermer</button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -1778,9 +2062,11 @@ function OccupationModal({ event, events, ownerName, onClose, onAttendance, onAr
   )
 }
 
-function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationOwnerName, onClose, onEdit, onAttendance, onArrived }: {
+function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationOwnerName, linkedLabel, onClose, onEdit, onAttendance, onArrived }: {
   event: OwnedEvent; isOwn: boolean; ownerName?: string
   isOccupation?: boolean; occupationOwnerName?: string
+  /** Libellé du calendrier lié d'origine (affiché à titre indicatif). */
+  linkedLabel?: string
   onClose: () => void; onEdit?: () => void; onAttendance: (e: CalendarEvent) => void
   onArrived: (e: CalendarEvent) => void
 }) {
@@ -1788,6 +2074,9 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
   const dateLabel = start.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
   const timeLabel = event.allDay ? 'Toute la journée' : `${formatTime(event.start)} – ${formatTime(event.end)}`
   const hex = calendarHex(event.attendance)
+  // Calendrier d'origine du créneau : les écritures doivent viser le même (les ids
+  // Google sont propres à un calendrier). Une occupation pointe vers son événement source.
+  const actionCalendarId = event.isOccupation ? event.sourceCalendarId : event.calendarId
 
   const [savingAtt, setSavingAtt] = useState<Attendance | null>(null)
   const [attErr, setAttErr] = useState<string | null>(null)
@@ -1803,7 +2092,7 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
   const mark = async (status: Attendance): Promise<boolean> => {
     setSavingAtt(status); setAttErr(null)
     try {
-      const updated = await setEventAttendance(event.id, status, event.ownerId)
+      const updated = await setEventAttendance(event.id, status, event.ownerId, actionCalendarId)
       onAttendance(updated)
       // « Arrivé » (entretien uniquement) → création du candidat pré-rempli puis redirection vers sa fiche.
       if (status === 'arrived' && event.isInterview) onArrived(updated)
@@ -1824,7 +2113,7 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
     if (new Date(end) <= new Date(start)) { setAttErr('La fin doit suivre le début'); return }
     setSavingAtt('postponed')
     try {
-      const updated = await reportCalendarEvent(event.id, start, end, event.ownerId)
+      const updated = await reportCalendarEvent(event.id, start, end, event.ownerId, actionCalendarId)
       onAttendance(updated)
       setRescheduling(false)
     } catch (e) {
@@ -1843,6 +2132,12 @@ function EventModal({ event, isOwn, ownerName, isOccupation = false, occupationO
             <button onClick={onEdit} className="rounded-lg p-1.5 text-[var(--ds-text-subtle)] hover:bg-[var(--ds-surface-sunken)] hover:text-purple" title="Modifier"><IconEdit width={16} height={16} /></button>
           )}
         </div>
+        {linkedLabel && (
+          <p className="mb-3 flex items-start gap-2 rounded-lg bg-[var(--ds-surface-sunken)] px-3 py-2 text-[12px] text-[var(--ds-text-subtle)]">
+            <IconCalendar width={14} height={14} className="mt-0.5 flex-shrink-0" />
+            <span>Calendrier : {linkedLabel}</span>
+          </p>
+        )}
         {isOccupation && (
           <p className="mb-3 flex items-start gap-2 rounded-lg bg-[var(--ds-surface-sunken)] px-3 py-2 text-[12px] text-[var(--ds-text-subtle)]">
             <IconLock width={14} height={14} className="mt-0.5 flex-shrink-0" />
@@ -1969,6 +2264,18 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
     const u = users.find((x) => x.id === (ownerId ?? targetId))
     return u ? `${u.firstName} ${u.lastName}`.trim() : undefined
   }, [users, ownerId, targetId])
+  // Calendriers liés du propriétaire de l'agenda : seuls `owner`/`writer` peuvent
+  // recevoir un créneau (les autres restent en affichage seul).
+  const ownerSources = useMemo(
+    () => (users.find((u) => u.id === (ownerId ?? targetId))?.sources ?? []).filter(isWritableSource),
+    [users, ownerId, targetId],
+  )
+  // Calendrier cible du créneau (principal par défaut). Figé en édition : le
+  // créneau existe déjà dans son calendrier.
+  const [calendarId, setCalendarId] = useState<string>(event?.calendarId ?? 'primary')
+  // Calendrier cible du lien de réservation envoyé par « Proposer un entretien »
+  // ('' = calendrier par défaut des réglages de réservation).
+  const [proposeCalendarId, setProposeCalendarId] = useState<string>('')
   // Signature RH (image Drive) à apposer au mail de proposition, comme la confirmation.
   const signatureImage = useRhMailTemplatesStore((s) => s.signatureImage)
   const loadMailTemplates = useRhMailTemplatesStore((s) => s.load)
@@ -2013,7 +2320,8 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
       if (!settings.enabled) {
         setErr('Activez d\'abord votre page de réservation (bouton Partager).'); setBusy(false); return
       }
-      const url = bookingPublicUrl(settings.slug)
+      const proposalSource = ownerSources.find((source) => source.calendarId === proposeCalendarId)
+      const url = bookingPublicUrl(settings.slug, proposalSource?.shareKey)
       const linkHtml = `<a href="${url}">${url}</a>`
       const note = proposeNote.trim()
         ? `<p>${DOMPurify.sanitize(proposeNote.trim()).replace(/\n/g, '<br/>')}</p>`
@@ -2083,8 +2391,9 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
       // ownerId omis (undefined) quand c'est son propre agenda → route par défaut sur soi.
       const owner = (isEdit ? ownerId : targetId)
       const ownerArg = owner != null && owner !== selfId ? owner : undefined
-      if (isEdit && event) await updateCalendarEvent(event.id, input, ownerArg)
-      else await createCalendarEvent(input, ownerArg)
+      const targetCalendar = isEdit ? (event?.calendarId ?? 'primary') : calendarId
+      if (isEdit && event) await updateCalendarEvent(event.id, input, ownerArg, targetCalendar)
+      else await createCalendarEvent(input, ownerArg, targetCalendar)
       onSaved()
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Erreur'); setBusy(false)
@@ -2094,7 +2403,14 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
   const remove = async () => {
     if (!event || !confirm('Supprimer ce créneau ?')) return
     setBusy(true); setErr(null)
-    try { await deleteCalendarEvent(event.id, ownerId != null && ownerId !== selfId ? ownerId : undefined); onSaved() }
+    try {
+      await deleteCalendarEvent(
+        event.id,
+        ownerId != null && ownerId !== selfId ? ownerId : undefined,
+        event.calendarId ?? 'primary',
+      )
+      onSaved()
+    }
     catch (e) { setErr(e instanceof Error ? e.message : 'Erreur'); setBusy(false) }
   }
 
@@ -2116,7 +2432,7 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
               <IconUser width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
               <select
                 value={targetId}
-                onChange={(e) => setTargetId(Number(e.target.value))}
+                onChange={(e) => { setTargetId(Number(e.target.value)); setCalendarId('primary') }}
                 className="w-full bg-transparent py-2 text-[13px] outline-none"
               >
                 {assignableUsers.map((u) => (
@@ -2131,6 +2447,31 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
               <IconUser width={14} height={14} /> Agenda de {ownerName}
             </div>
           ) : null}
+
+          {/* Calendrier cible : principal ou calendrier Google lié du propriétaire. */}
+          {ownerSources.length > 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
+              <IconCalendar width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
+              {isEdit ? (
+                <span className="w-full py-2 text-[13px] text-[var(--ds-text-muted)]">
+                  {ownerSources.find((source) => source.calendarId === (event?.calendarId ?? 'primary'))?.label
+                    ?? (event?.calendarId && event.calendarId !== 'primary' ? 'Calendrier lié' : 'Agenda principal')}
+                </span>
+              ) : (
+                <select
+                  value={calendarId}
+                  onChange={(e) => setCalendarId(e.target.value)}
+                  className="w-full bg-transparent py-2 text-[13px] outline-none"
+                  aria-label="Calendrier du créneau"
+                >
+                  <option value="primary">Agenda principal</option>
+                  {ownerSources.map((source) => (
+                    <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
 
           <div className="flex gap-2">
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="flex-1 rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
@@ -2201,6 +2542,22 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
                 </p>
                 <textarea value={proposeNote} onChange={(e) => setProposeNote(e.target.value)} placeholder="Message personnalisé (optionnel)" rows={2}
                   className="w-full resize-none rounded-lg border border-[var(--ds-border)] px-3 py-2 text-[13px] outline-none focus:border-purple" />
+                {ownerSources.length > 0 && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
+                    <IconCalendar width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
+                    <select
+                      value={proposeCalendarId}
+                      onChange={(e) => setProposeCalendarId(e.target.value)}
+                      className="w-full bg-transparent py-2 text-[13px] outline-none"
+                      aria-label="Calendrier du rendez-vous réservé"
+                    >
+                      <option value="">Calendrier par défaut</option>
+                      {ownerSources.map((source) => (
+                        <option key={source.calendarId} value={source.calendarId}>{source.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
           </div>
