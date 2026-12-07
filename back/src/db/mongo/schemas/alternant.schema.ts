@@ -1,17 +1,49 @@
 import mongoose, { Schema, model, Document } from 'mongoose';
-import { Alternant, AlternantCompany, AlternantFiliz } from '../../../types/alternant.types';
+import {
+    Alternant,
+    AlternantCompany,
+    AlternantCompanyDefaillance,
+    AlternantFiliz,
+    AlternantMentorChange,
+} from '../../../types/alternant.types';
 
 const companySchema = new Schema<AlternantCompany>(
     {
         name: { type: String, default: null },
         address: { type: String, default: null },
         mentor_name: { type: String, default: null },
+        mentor_email: { type: String, default: null },
         siret: { type: String, default: null },
         opco: { type: String, default: null },
         contact_email: { type: String, default: null },
         contact_phone: { type: String, default: null },
         start_date: { type: Date, required: true },
         end_date: { type: Date, default: null },
+    },
+    { _id: false },
+);
+
+const defaillanceSchema = new Schema<AlternantCompanyDefaillance>(
+    {
+        reason: { type: String, required: true },
+        reported_at: { type: Date, required: true },
+        reminder_sent_at: { type: Date, default: null },
+        alert_sent_at: { type: Date, default: null },
+        escalated_at: { type: Date, default: null },
+        resolved_at: { type: Date, default: null },
+    },
+    { _id: false },
+);
+
+const mentorChangeSchema = new Schema<AlternantMentorChange>(
+    {
+        previous_mentor_name: { type: String, default: null },
+        previous_mentor_email: { type: String, default: null },
+        new_mentor_name: { type: String, default: null },
+        new_mentor_email: { type: String, default: null },
+        declared_at: { type: Date, required: true },
+        avenant_signed_at: { type: Date, default: null },
+        opco_declared_at: { type: Date, default: null },
     },
     { _id: false },
 );
@@ -44,6 +76,8 @@ const alternantSchema = new Schema<Alternant & Document>(
         candidate_id: { type: String, default: null },
         company: { type: companySchema, default: null },
         linked_alternant_ids: { type: [String], default: [] },
+        defaillance: { type: defaillanceSchema, default: null },
+        mentor_changes: { type: [mentorChangeSchema], default: [] },
         filiz: { type: filizSchema, default: undefined },
         archived_at: { type: Date, default: null, index: true },
         archive_reason: { type: String, enum: ['rupture', 'fin_formation'], default: null },

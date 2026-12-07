@@ -12,6 +12,7 @@ import { CommercialSignatureModel } from './schemas/commercialSignature.schema';
 import { CandidateHistoryModel } from './schemas/candidateHistory.schema';
 import { AlternantModel } from './schemas/alternant.schema';
 import { AlternantSequenceModel } from './schemas/alternant-sequence.schema';
+import { AlternantDocumentTemplateModel } from './schemas/alternant-document-template.schema';
 import { FilizClassModel, FilizDegreeModel } from './schemas/filizReference.schema';
 import { RuptureModel } from './schemas/rupture.schema';
 import { SessionModel } from './schemas/session.schema';
@@ -47,6 +48,7 @@ export function getModels() {
         CandidateHistory: modelOn(region, CandidateHistoryModel),
         Alternant: modelOn(region, AlternantModel),
         AlternantSequence: modelOn(region, AlternantSequenceModel),
+        AlternantDocumentTemplate: modelOn(region, AlternantDocumentTemplateModel),
         FilizDegree: modelOn(region, FilizDegreeModel),
         FilizClass: modelOn(region, FilizClassModel),
         Rupture: modelOn(region, RuptureModel),

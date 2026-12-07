@@ -47,6 +47,8 @@ import { startAbSignatureRelanceScheduler } from './scheduler/abSignatureRelance
 import { startExpiredAccessScheduler } from './scheduler/expiredAccessScheduler';
 import { startFilizSyncScheduler } from './scheduler/filizSyncScheduler';
 import { MailTemplateService } from './services/MailTemplateService';
+import { AlternantDocumentTemplateService } from './services/AlternantDocumentTemplateService';
+import { AlternantService } from './services/AlternantService';
 import { router as mcpRouter } from './mcp/route';
 import { buildMcpOAuthRouter } from './mcp/oauth/router';
 import { errorHandler } from './rest/middleware/errorHandler';
@@ -295,6 +297,16 @@ export async function startServer(): Promise<http.Server> {
     mailTemplateService
         .seedExternalLinkDefault()
         .catch((err) => logger.error({ err }, 'external-link: seed du modèle système échoué'));
+
+    // Documents de SA (#888) : modèles système J15/J10W + rattrapage du `type` legacy.
+    const alternantDocumentTemplateService = new AlternantDocumentTemplateService();
+    alternantDocumentTemplateService
+        .seedSystemDefaults()
+        .catch((err) => logger.error({ err }, 'alternant-document-templates: seed des modèles système échoué'));
+    new AlternantService()
+        .backfillLegacySequenceTypes()
+        .catch((err) => logger.error({ err }, 'alternant-sequences: backfill des types legacy échoué'));
+
     startPedaDraftScheduler();
     startImmersionEndScheduler();
     startSaNotificationScheduler();

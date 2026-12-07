@@ -11,16 +11,24 @@ import {
     AlternantSequence,
     AlternantSequenceContacts,
     AlternantSequenceStatus,
+    AlternantSequenceType,
 } from '../../types/alternant.types';
 import { alternantToGql, sequenceToGql } from '../../services/mappers/alternant.mapper';
 import { ruptureToGql } from '../../services/mappers/rupture.mapper';
 import { sessionToGql } from '../../services/mappers/session.mapper';
+import { templateToGql, resolvedDocumentToGql } from '../../services/mappers/alternantDocumentTemplate.mapper';
+import {
+    AlternantDocumentTemplateInput,
+    AlternantDocumentTemplateService,
+} from '../../services/AlternantDocumentTemplateService';
 import { CandidateEmployerService } from '../../services/CandidateEmployerService';
 import { SessionService } from '../../services/SessionService';
 import { consumeFilizQuota, FILIZ_CREATE_LIMIT, FILIZ_SYNC_LIMIT } from './filizRateLimit';
 import { CreateSessionInput } from '../../types/session.types';
 import { RuptureService } from '../../services/RuptureService';
 import { SaCalendarService } from '../../services/SaCalendarService';
+import { SaDefaillanceService } from '../../services/SaDefaillanceService';
+import { AlternantMentorChangeService } from '../../services/AlternantMentorChangeService';
 import { DeclareRuptureInput, UpdateRuptureInput } from '../../types/rupture.types';
 import { UserService } from '../../services/UserService';
 import { FilizFolderService } from '../../services/FilizFolderService';
@@ -31,9 +39,12 @@ const alternantService = new AlternantService();
 const candidateEmployerService = new CandidateEmployerService();
 const sessionService = new SessionService();
 const ruptureService = new RuptureService();
+const documentTemplateService = new AlternantDocumentTemplateService();
 const filizFolderService = new FilizFolderService();
 const userService = new UserService();
 const saCalendarService = new SaCalendarService();
+const defaillanceService = new SaDefaillanceService();
+const mentorChangeService = new AlternantMentorChangeService();
 let referenceSyncInProgress = false;
 
 /** Crée le dossier Filiz d'un alternant lié à un candidat et à une session ; un échec n'empêche pas la création. */
@@ -151,6 +162,16 @@ export const resolvers = {
             const ruptures = await ruptureService.findByAlternantId(alternantId);
             return ruptures.map((r) => ruptureToGql(r, alternant));
         },
+        alternantDocumentTemplates: async (_: unknown, { type }: { type?: AlternantSequenceType }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const templates = await documentTemplateService.findAll(type);
+            return templates.map(templateToGql);
+        },
+        alternantSequenceDocument: async (_: unknown, { sequenceId }: { sequenceId: string }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const resolved = await alternantService.resolveSequenceDocument(sequenceId);
+            return resolvedDocumentToGql(resolved);
+        },
     },
     Mutation: {
         renameSession: async (_: unknown, { id, nom }: { id: string; nom: string }, context: any) => {
@@ -248,13 +269,55 @@ export const resolvers = {
             await syncAlternantSequences(id);
             return updated ? alternantToGql(updated) : null;
         },
-        createSequence: async (
+        reportCompanyDefaillance: async (
             _: unknown,
-            { alternantId, prevueLe }: { alternantId: string; prevueLe: string },
+            { alternantId, reason }: { alternantId: string; reason: string },
             context: any,
         ) => {
             authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
-            const created = await alternantService.createManualSequence(alternantId, prevueLe);
+            await defaillanceService.report(alternantId, reason);
+            const updated = await alternantService.findById(alternantId);
+            return updated ? alternantToGql(updated) : null;
+        },
+        resolveCompanyDefaillance: async (_: unknown, { alternantId }: { alternantId: string }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            await defaillanceService.resolve(alternantId);
+            const updated = await alternantService.findById(alternantId);
+            return updated ? alternantToGql(updated) : null;
+        },
+        declareMentorChange: async (
+            _: unknown,
+            {
+                alternantId,
+                newMentorName,
+                newMentorEmail,
+            }: { alternantId: string; newMentorName?: string | null; newMentorEmail?: string | null },
+            context: any,
+        ) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            await mentorChangeService.declare(alternantId, newMentorName ?? null, newMentorEmail ?? null);
+            const updated = await alternantService.findById(alternantId);
+            return updated ? alternantToGql(updated) : null;
+        },
+        markMentorChangeAvenantSigned: async (_: unknown, { alternantId }: { alternantId: string }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            await mentorChangeService.markAvenantSigned(alternantId);
+            const updated = await alternantService.findById(alternantId);
+            return updated ? alternantToGql(updated) : null;
+        },
+        markMentorChangeOpcoDeclared: async (_: unknown, { alternantId }: { alternantId: string }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            await mentorChangeService.markOpcoDeclared(alternantId);
+            const updated = await alternantService.findById(alternantId);
+            return updated ? alternantToGql(updated) : null;
+        },
+        createSequence: async (
+            _: unknown,
+            { alternantId, prevueLe, type }: { alternantId: string; prevueLe: string; type?: AlternantSequenceType },
+            context: any,
+        ) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const created = await alternantService.createManualSequence(alternantId, prevueLe, type);
             await saCalendarService.syncSequencesForAllPedas([created._id]);
             return sequenceToGql(created);
         },
@@ -315,6 +378,50 @@ export const resolvers = {
         deleteRupture: async (_: unknown, { id }: { id: string }, context: any) => {
             authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
             return ruptureService.delete(id);
+        },
+        createAlternantDocumentTemplate: async (
+            _: unknown,
+            { input }: { input: AlternantDocumentTemplateInput },
+            context: any,
+        ) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const created = await documentTemplateService.create(input);
+            return templateToGql(created);
+        },
+        updateAlternantDocumentTemplate: async (
+            _: unknown,
+            { id, input }: { id: string; input: AlternantDocumentTemplateInput },
+            context: any,
+        ) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const updated = await documentTemplateService.update(id, input);
+            return templateToGql(updated);
+        },
+        deleteAlternantDocumentTemplate: async (_: unknown, { id }: { id: string }, context: any) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            return documentTemplateService.delete(id);
+        },
+        saveAlternantSequenceDocument: async (
+            _: unknown,
+            {
+                sequenceId,
+                input,
+            }: {
+                sequenceId: string;
+                input: {
+                    maitreApprentissage: string;
+                    alternant: string;
+                    formateur: string;
+                    signatureMaitreApprentissage?: string | null;
+                    signatureAlternant?: string | null;
+                    signatureFormateur?: string | null;
+                };
+            },
+            context: any,
+        ) => {
+            authGuardRole(context.user, Permission.EMPLOYEE, [JobRole.PEDA]);
+            const resolved = await alternantService.saveSequenceDocument(sequenceId, input);
+            return resolvedDocumentToGql(resolved);
         },
     },
 };
