@@ -2373,6 +2373,7 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
     if (link && !/^https?:\/\//i.test(link)) { setErr('Lien invalide (http/https requis)'); return }
     const email = attendeeEmail.trim()
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setErr('Email invité invalide'); return }
+    if (isInterview && !email) { setErr('Email invité requis pour un entretien'); return }
     const input: CalendarEventInput = {
       summary: summary.trim(),
       start: localToISO(date, startTime),
@@ -2491,7 +2492,11 @@ function EventForm({ event, ownerId, users, selfId, defaultStart, defaultEnd, on
 
           <div className="flex items-center gap-2 rounded-lg border border-[var(--ds-border)] px-3 focus-within:border-purple">
             <IconMail width={15} height={15} className="flex-shrink-0 text-[var(--ds-text-subtle)]" />
-            <input type="email" value={attendeeEmail} onChange={(e) => setAttendeeEmail(e.target.value)} placeholder="Email de l'invité (envoie une confirmation)"
+            <input type="email" value={attendeeEmail} onChange={(e) => setAttendeeEmail(e.target.value)}
+              aria-required={isInterview}
+              placeholder={isInterview
+                ? "Email de l'invité (requis pour un entretien)"
+                : "Email de l'invité (envoie une confirmation)"}
               className="w-full bg-transparent py-2 text-[13px] outline-none" />
           </div>
 
