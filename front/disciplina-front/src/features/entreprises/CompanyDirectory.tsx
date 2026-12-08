@@ -294,6 +294,8 @@ interface DirectoryRow {
   analysis: NeedsAnalysis;
   offer: DirectoryOffer | null;
   tps: string[];
+  /** Postes regroupés par le filtre « Offres uniques » (1 hors regroupement). */
+  groupedPosts?: number;
 }
 
 function directoryRowKey(row: DirectoryRow): string {
@@ -302,6 +304,62 @@ function directoryRowKey(row: DirectoryRow): string {
 
 function offerTps(offer: DirectoryOffer): string[] {
   return [...new Set((offer.desiredTp ?? []).map((tp) => tp.tpType).filter(Boolean) as string[])].sort();
+}
+
+/**
+ * Signature d'une offre « unique ». Une analyse de besoin génère une offre par
+ * poste et par formation visée (`buildOffers` côté back) : ces clones ne diffèrent
+ * que par leur id et leur état de matching. On les regroupe par intitulé, métier,
+ * formation et localisation, pour compter l'offre et non ses postes.
+ */
+function uniqueOfferSignature(analysisId: string, offer: DirectoryOffer): string {
+  const localisations = [...(offer.localisation ?? [])].filter(Boolean).sort();
+  return [
+    analysisId,
+    offer.title?.trim() ?? '',
+    offer.jobRole?.trim() ?? '',
+    offerTps(offer).join('+'),
+    localisations.join('+'),
+  ].join('|');
+}
+
+/** Ne garde qu'une offre par signature (clones générés un par poste). */
+function uniqueOffersOf(analysisId: string, offers: DirectoryOffer[]): DirectoryOffer[] {
+  const seen = new Set<string>();
+  return offers.filter((offer) => {
+    const signature = uniqueOfferSignature(analysisId, offer);
+    if (seen.has(signature)) return false;
+    seen.add(signature);
+    return true;
+  });
+}
+
+/**
+ * Fusionne les clones d'une offre en une seule ligne. Les offres d'une AB étant
+ * triées par statut croissant, le clone le plus avancé représente le groupe ;
+ * `groupedPosts` compte les postes regroupés.
+ */
+function groupDirectoryRows(rows: DirectoryRow[]): DirectoryRow[] {
+  const unique: DirectoryRow[] = [];
+  const indexBySignature = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.offer) {
+      unique.push(row);
+      continue;
+    }
+    const signature = uniqueOfferSignature(row.analysis.id, row.offer);
+    const existing = indexBySignature.get(signature);
+    if (existing === undefined) {
+      indexBySignature.set(signature, unique.length);
+      unique.push({ ...row, groupedPosts: 1 });
+    } else {
+      unique[existing] = {
+        ...row,
+        groupedPosts: (unique[existing].groupedPosts ?? 1) + 1,
+      };
+    }
+  }
+  return unique;
 }
 
 function offerLabel(offer: DirectoryOffer | null): string {
@@ -817,6 +875,8 @@ export default function CompanyDirectory({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [minDate, setMinDate] = useState('');
   const [maxDate, setMaxDate] = useState('');
+  // Une seule ligne par offre, quel que soit son nombre de postes (clones).
+  const [uniqueOffers, setUniqueOffers] = useState(false);
   const [recapOpen, setRecapOpen] = useState(false);
   const [recapScope, setRecapScope] = useState<RecapScope>('global');
   // Récapitulatif : « Toutes » par défaut, comme la liste de l'annuaire.
@@ -844,14 +904,18 @@ export default function CompanyDirectory({
       else next.add(s);
       return next;
     });
-  const hasActiveFilters = nameQuery.trim() !== '' || selectedTps.size > 0 || selectedStatuses.size > 0 || selectedZone !== null || selectedActivities.size > 0 || minDate !== '' || maxDate !== '';
+  // Filtres qui peuvent masquer une entreprise entière ; le filtre « Offres uniques »
+  // ne regroupe que les lignes d'offres et n'en retire aucune.
+  const hasCompanyFilters = nameQuery.trim() !== '' || selectedTps.size > 0 || selectedStatuses.size > 0 || selectedZone !== null || selectedActivities.size > 0 || minDate !== '' || maxDate !== '';
+  const hasActiveFilters = hasCompanyFilters || uniqueOffers;
   // Nombre de groupes de filtres actifs (hors recherche), affiché dans la pastille du bouton « Filtres ».
   const activeFilterCount =
     (selectedTps.size > 0 ? 1 : 0) +
     (selectedStatuses.size > 0 ? 1 : 0) +
     (selectedZone !== null ? 1 : 0) +
     (selectedActivities.size > 0 ? 1 : 0) +
-    (minDate !== '' || maxDate !== '' ? 1 : 0);
+    (minDate !== '' || maxDate !== '' ? 1 : 0) +
+    (uniqueOffers ? 1 : 0);
   const resetFilters = () => {
     setNameQuery('');
     setSelectedTps(new Set());
@@ -860,6 +924,7 @@ export default function CompanyDirectory({
     setSelectedActivities(new Set());
     setMinDate('');
     setMaxDate('');
+    setUniqueOffers(false);
   };
 
   const loadHistory = async (analysisId: string, rowKey: string, preferredOfferId?: string | null) => {
@@ -982,7 +1047,10 @@ export default function CompanyDirectory({
       }
     }
 
-    return entries.sort((x, y) => {
+    // « Offres uniques » : les clones générés un par poste fusionnent en une seule ligne.
+    const visibleEntries = uniqueOffers ? groupDirectoryRows(entries) : entries;
+
+    return visibleEntries.sort((x, y) => {
       const ox = x.tps.length > 0 ? (order.get(x.tps[0]) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
       const oy = y.tps.length > 0 ? (order.get(y.tps[0]) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
       if (ox !== oy) return ox - oy;
@@ -990,12 +1058,12 @@ export default function CompanyDirectory({
       const dy = activationDateOf(y.analysis) ? new Date(activationDateOf(y.analysis) as string).getTime() : Number.MAX_SAFE_INTEGER;
       return dx - dy;
     });
-  }, [items, directoryIndex, nameQuery, selectedTps, selectedStatuses, selectedZone, selectedActivities, minDate, maxDate]);
+  }, [items, directoryIndex, nameQuery, selectedTps, selectedStatuses, selectedZone, selectedActivities, minDate, maxDate, uniqueOffers]);
 
   /** Nombre d'entreprises distinctes affichées (une entreprise peut avoir plusieurs offres). */
   const companyCount = useMemo(() => new Set(rows.map((row) => row.analysis.id)).size, [rows]);
 
-  /** Nombre de lignes adossées à une offre (une ligne = une offre). */
+  /** Nombre de lignes adossées à une offre (une ligne = une offre, ou une offre unique si le filtre est actif). */
   const offerRowCount = useMemo(() => rows.filter((row) => row.offer !== null).length, [rows]);
 
   /**
@@ -1026,12 +1094,14 @@ export default function CompanyDirectory({
         return true;
       });
       if (companyOffers.length === 0) continue;
+      // « Offres uniques » : un poste = une offre clonée, on ne compte que l'offre.
+      const countedOffers = uniqueOffers ? uniqueOffersOf(analysis.id, companyOffers) : companyOffers;
       const activities = [...new Set(
         (analysis.companyInfos?.activities ?? []).filter((activity) => activity && activity !== Sector.NONE),
       )];
       // Offre sans secteur d'activité renseigné : regroupée sous « Secteur non renseigné ».
       const bucketKeys = activities.length > 0 ? activities : [UNKNOWN_ACTIVITY_KEY];
-      for (const offer of companyOffers) {
+      for (const offer of countedOffers) {
         // Une offre est comptée dans chaque zone de ses communes ; à défaut,
         // dans la zone de repli (secteur de l'AB ou « Zone non renseignée »).
         const zones = rowZones(analysis, offer);
@@ -1068,7 +1138,7 @@ export default function CompanyDirectory({
     if (zoneTotals[UNKNOWN_ZONE_KEY]) zones.push(UNKNOWN_ZONE_KEY);
 
     return { rows: recapRows, zones, zoneTotals, offers };
-  }, [items, directoryIndex, nameQuery, selectedStatuses, selectedZone, minDate, maxDate, recapActiveOnly]);
+  }, [items, directoryIndex, nameQuery, selectedStatuses, selectedZone, minDate, maxDate, recapActiveOnly, uniqueOffers]);
 
   /** Plus gros effectif du récapitulatif : base des barres de proportion. */
   const recapMaxTotal = useMemo(
@@ -1083,6 +1153,7 @@ export default function CompanyDirectory({
           <h3 className="text-sm font-bold text-[var(--ds-text)]">Répartition par secteur d'activité</h3>
           <p className="text-xs text-[var(--ds-text-subtle)]">
             {recap.offers} offre{recap.offers > 1 ? 's' : ''} correspondant aux filtres actifs
+            {uniqueOffers ? ' · offres uniques' : ''}
             {recapActiveOnly ? ' · offres actives uniquement' : ''}
           </p>
         </div>
@@ -1352,7 +1423,7 @@ export default function CompanyDirectory({
             <p className="text-xs text-[var(--ds-text-subtle)]">
               Triées par TP puis par date d'activation · {companyCount} entreprise{companyCount > 1 ? 's' : ''}
               {offerRowCount > 0 ? ` · ${offerRowCount} offre${offerRowCount > 1 ? 's' : ''}` : ''}
-              {hasActiveFilters && items.length > 0 ? ` sur ${items.length}` : ''}
+              {hasCompanyFilters && items.length > 0 ? ` sur ${items.length}` : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1481,6 +1552,23 @@ export default function CompanyDirectory({
                   options={DIRECTORY_ACTIVITY_SECTORS.map((sector) => ({ value: sector, label: formatEnumLabel(sector) }))}
                 />
               </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Offres :</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uniqueOffers}
+                  onClick={() => setUniqueOffers((prev) => !prev)}
+                  title="Une seule ligne par offre, quel que soit son nombre de postes (répercuté sur le récapitulatif)"
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    uniqueOffers
+                      ? 'border-[var(--color-blue)] bg-[var(--color-blue)] text-white'
+                      : 'border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:border-[var(--ds-border-strong)] hover:text-[var(--ds-text)]'
+                  }`}
+                >
+                  Offres uniques
+                </button>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--ds-text-subtle)]">Activée entre :</span>
                 <input
@@ -1536,7 +1624,7 @@ export default function CompanyDirectory({
             <p className="py-12 text-center text-sm text-[var(--ds-text-subtle)]">
               {nameQuery.trim()
                 ? 'Aucune entreprise ne correspond à cette recherche.'
-                : hasActiveFilters
+                : hasCompanyFilters
                   ? 'Aucune entreprise ne correspond aux filtres.'
                   : 'Aucune entreprise.'}
             </p>
@@ -1590,6 +1678,14 @@ export default function CompanyDirectory({
                         <td className="max-w-56 px-4 py-2.5" title={offerLabel(offer)}>
                           <span className="flex items-center gap-2">
                             <span className="truncate text-[var(--ds-text-muted)]">{offerLabel(offer)}</span>
+                            {(row.groupedPosts ?? 1) > 1 && (
+                              <span
+                                className="inline-flex shrink-0 items-center rounded-full bg-[var(--ds-surface-sunken)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ds-text-muted)] ring-1 ring-inset ring-[var(--ds-border)]"
+                                title={`${row.groupedPosts} postes regroupés`}
+                              >
+                                ×{row.groupedPosts}
+                              </span>
+                            )}
                             {status && (
                               <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${JOB_STATUS_BADGE_CLASS[status]}`}>
                                 {JOB_STATUS_LABELS[status]}
