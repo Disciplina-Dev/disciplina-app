@@ -192,6 +192,8 @@ describe('espace formateur — cloisonnement et tableau de bord', () => {
         expect(body.pastSeanceCount).toBe(1);
         expect(body.nextSeance.date).toBe(tomorrow);
         expect(body.nextSeance.sessionNom).toBe('Promo espace formateur');
+        // Lien recalculé côté serveur : le formateur n'a pas besoin de l'e-mail.
+        expect(body.nextSeance.emargementUrl).toContain('/emargement/formateur/');
     });
 
     it('refuse un compte formateur sans fiche et les routes du staff', async () => {

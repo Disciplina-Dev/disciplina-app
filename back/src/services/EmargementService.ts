@@ -3,7 +3,6 @@ import { generateSignature } from '../external/crypto';
 import { sendSystemEmail } from '../external/google/system-mail';
 import { GoogleGmailService } from '../external/google/gmail.service';
 import { withNoReply } from '../external/google/no-reply';
-import { env } from '../config/env';
 import { tenantTimezone } from '../config/tenant';
 import { EmargementRepository } from '../repositories/mongo/EmargementRepository';
 import {
@@ -29,7 +28,8 @@ import {
 } from './emargementHours';
 import { renderTemplate } from './renderTemplate';
 import { EMARGEMENT_INVITE_BODY, EMARGEMENT_INVITE_SUBJECT } from './emargementInviteTemplate';
-import { buildSeanceToken, parseSeanceToken, SeanceTokenKind, verifySeanceToken } from './emargementTokens';
+import { parseSeanceToken, SeanceTokenKind, verifySeanceToken } from './emargementTokens';
+import { seanceLinks, SeanceLinks } from './emargementLinks';
 import {
     CreateSeanceInput,
     EMARGEMENT_HALVES,
@@ -62,11 +62,6 @@ import {
     WindowState,
     zonedDateTimeToUtc,
 } from '../utils/zonedTime';
-
-export interface SeanceLinks {
-    formateurUrl: string;
-    qrUrl: string;
-}
 
 /**
  * Délai de régularisation après le jour de la séance : le formateur garde la
@@ -2086,11 +2081,7 @@ export class EmargementService {
     }
 
     private links(seance: Seance): SeanceLinks {
-        const base = env.FRONTEND_BASE_URL.replace(/\/$/, '');
-        return {
-            formateurUrl: `${base}/emargement/formateur/${encodeURIComponent(buildSeanceToken(seance, 'formateur'))}`,
-            qrUrl: `${base}/emargement/sign/${encodeURIComponent(buildSeanceToken(seance, 'qr'))}`,
-        };
+        return seanceLinks(seance);
     }
 
     /**

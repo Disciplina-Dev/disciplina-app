@@ -196,6 +196,7 @@ describe('espace formateur — calendrier et indisponibilités', () => {
         expect(calendar.body.fromDate).toBe(futureDate(8));
         expect(calendar.body.seances).toHaveLength(1);
         expect(calendar.body.seances[0].date).toBe(futureDate(12));
+        expect(calendar.body.seances[0].emargementUrl).toContain('/emargement/formateur/');
         expect(calendar.body.unavailabilities).toHaveLength(1);
         expect(calendar.body.unavailabilities[0].fromDate).toBe(day);
     });

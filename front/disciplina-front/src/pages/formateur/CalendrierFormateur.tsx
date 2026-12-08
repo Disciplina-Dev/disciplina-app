@@ -12,6 +12,7 @@ import {
 import Badge from '@/components/ui/Badge'
 import Button from '@/components/ui/Button'
 import Card, { CardHeader } from '@/components/ui/Card'
+import EmargementLink from '@/components/formateur/EmargementLink'
 import EmptyState from '@/components/ui/EmptyState'
 import InputField from '@/components/ui/InputField'
 import PageHeader from '@/components/ui/PageHeader'
@@ -327,6 +328,7 @@ export default function CalendrierFormateur() {
                       {seanceProgram(seance) ? ` · ${seanceProgram(seance)}` : ''}
                     </span>
                   </p>
+                  <EmargementLink url={seance.emargementUrl} className="mt-2" label="Émargement" />
                   {coveringRange && (
                     <p className="mt-2 text-[11px] text-[var(--ds-danger)]">
                       Attention : ce jour est déclaré indisponible alors qu’une séance y est planifiée.

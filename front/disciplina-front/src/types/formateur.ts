@@ -105,6 +105,8 @@ export interface FormateurSeance {
   mode: SeanceMode
   plannedMinutes: number
   validationStatus: SeanceValidationStatus
+  /** Lien d'émargement recalculé par le backend à chaque lecture (jamais stocké). */
+  emargementUrl: string
 }
 
 export interface FormateurDetail extends Formateur {

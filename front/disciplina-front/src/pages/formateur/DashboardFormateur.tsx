@@ -1,16 +1,10 @@
 import { useEffect, useState } from 'react'
-import {
-  IconArrowRight,
-  IconCalendar,
-  IconClock,
-  IconMapPin,
-  IconSignature,
-  IconTraining,
-} from '@/components/ui/icons'
+import { IconCalendar, IconClock, IconMapPin, IconTraining } from '@/components/ui/icons'
 import Badge from '@/components/ui/Badge'
 import Card, { CardHeader } from '@/components/ui/Card'
 import PageHeader from '@/components/ui/PageHeader'
 import { LoadingPanel } from '@/components/ui/Spinner'
+import EmargementLink from '@/components/formateur/EmargementLink'
 import { fetchFormateurDashboard } from '@/api/formateurApp'
 import { useCurrentUser } from '@/store/authStore'
 import { formatSeanceDate, formatMinutes, seancePlace, seanceProgram, VALIDATION_LABELS, VALIDATION_TONES } from '@/utils/emargement'
@@ -84,7 +78,7 @@ export default function DashboardFormateur() {
       <PageHeader
         eyebrow="Espace formateur"
         title={`Bonjour ${currentUser?.firstName || formateur.name}`}
-        description="Votre prochain créneau et le volume de vos interventions. Les feuilles d’émargement restent accessibles depuis l’e-mail d’invitation."
+        description="Votre prochain créneau et le volume de vos interventions. La feuille d’émargement s’ouvre directement depuis votre espace."
       />
 
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -140,11 +134,12 @@ export default function DashboardFormateur() {
               </li>
             </ul>
 
-            <p className="flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--ds-surface-sunken)] px-3 py-2 text-[12px] text-[var(--ds-text-subtle)]">
-              <IconSignature width={14} height={14} className="mt-0.5 shrink-0" />
-              La feuille d’émargement s’ouvre depuis le lien reçu par e-mail le jour de la séance.
-              <IconArrowRight width={14} height={14} className="mt-0.5 shrink-0" />
-            </p>
+            <div className="flex flex-wrap items-center gap-3 rounded-[var(--radius-md)] bg-[var(--ds-surface-sunken)] px-3 py-2.5">
+              <EmargementLink url={nextSeance.emargementUrl} />
+              <p className="text-[12px] text-[var(--ds-text-subtle)]">
+                Vous recevez aussi ce lien par e-mail le jour de la séance.
+              </p>
+            </div>
           </div>
         )}
       </Card>

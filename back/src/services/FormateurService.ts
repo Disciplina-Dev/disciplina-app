@@ -12,6 +12,7 @@ import {
 } from '../types/formateur.types';
 import { Seance, SeanceMode, SeanceSite, SeanceValidationStatus } from '../types/emargement.types';
 import { plannedMinutesOfSeance, seanceValidationStatus } from './emargementHours';
+import { seanceFormateurUrl } from './emargementLinks';
 import { httpError } from './httpError';
 import { passwordPolicyViolations, permissionToId, roleToId, UserService } from './UserService';
 import { UserDeletionError, UserDeletionService } from './UserDeletionService';
@@ -111,6 +112,8 @@ export interface FormateurSeanceDto {
     mode: SeanceMode;
     plannedMinutes: number;
     validationStatus: SeanceValidationStatus;
+    /** Lien d'émargement recalculé à chaque lecture (jamais stocké). */
+    emargementUrl: string;
 }
 
 export type FormateurChangeDto = FormateurChange;
@@ -242,6 +245,7 @@ function seanceDto(seance: Seance, now: Date): FormateurSeanceDto {
         mode: seance.mode,
         plannedMinutes: plannedMinutesOfSeance(seance),
         validationStatus: seanceValidationStatus(seance, now),
+        emargementUrl: seanceFormateurUrl(seance),
     };
 }
 
