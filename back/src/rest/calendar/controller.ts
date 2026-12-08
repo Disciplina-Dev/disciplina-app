@@ -399,6 +399,7 @@ function parseEventInput(body: unknown, res: Response): CalendarEventInput | nul
         res.status(400).json({ error: 'Plage horaire invalide (end doit suivre start)' });
         return null;
     }
+    const isInterview = Boolean(b.isInterview);
     let attendeeEmail: string | undefined;
     if (typeof b.attendeeEmail === 'string' && b.attendeeEmail.trim()) {
         const email = b.attendeeEmail.trim();
@@ -407,6 +408,12 @@ function parseEventInput(body: unknown, res: Response): CalendarEventInput | nul
             return null;
         }
         attendeeEmail = email;
+    }
+    // Un entretien doit avoir un email invité : confirmation, report, relance
+    // « pas venu » et création du candidat en dépendent tous.
+    if (isInterview && !attendeeEmail) {
+        res.status(400).json({ error: 'Email invité requis pour un entretien' });
+        return null;
     }
     let meetingLink: string | undefined;
     if (typeof b.meetingLink === 'string' && b.meetingLink.trim()) {
@@ -436,7 +443,7 @@ function parseEventInput(body: unknown, res: Response): CalendarEventInput | nul
         attendeeEmail,
         attendeeFirstName,
         attendeeLastName,
-        isInterview: Boolean(b.isInterview),
+        isInterview,
     };
 }
 

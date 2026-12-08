@@ -105,7 +105,13 @@ function createInterview(host: Host, start: string, end: string): Promise<Respon
     return fetch(`${CALENDAR}/events`, {
         method: 'POST',
         headers: host.headers,
-        body: JSON.stringify({ summary: 'Entretien — Jean Test', start, end, isInterview: true }),
+        body: JSON.stringify({
+            summary: 'Entretien — Jean Test',
+            start,
+            end,
+            attendeeEmail: 'candidat-crosssector@test.local',
+            isInterview: true,
+        }),
     });
 }
 
