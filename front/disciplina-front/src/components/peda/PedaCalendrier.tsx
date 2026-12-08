@@ -18,46 +18,15 @@ import {
   type PedaCalendarEvent,
 } from '@/api/peda'
 import { rescheduleSequence } from '@/api/alternants'
-
-const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
-const MONTHS = [
-  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
-]
-
-function startOfDay(d: Date): Date {
-  const x = new Date(d)
-  x.setHours(0, 0, 0, 0)
-  return x
-}
-
-/** Lundi = 0 … Dimanche = 6 */
-function mondayIndex(d: Date): number {
-  return (d.getDay() + 6) % 7
-}
-
-function startOfWeek(d: Date): Date {
-  const x = startOfDay(d)
-  x.setDate(x.getDate() - mondayIndex(x))
-  return x
-}
-
-function addDays(d: Date, n: number): Date {
-  const x = new Date(d)
-  x.setDate(x.getDate() + n)
-  return x
-}
-
-function addMonths(d: Date, n: number): Date {
-  return new Date(d.getFullYear(), d.getMonth() + n, 1)
-}
-
-/** Clé `YYYY-MM-DD` d'une date, dans le fuseau local. */
-function ymd(d: Date): string {
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${d.getFullYear()}-${m}-${day}`
-}
+import {
+  WEEKDAYS,
+  MONTHS,
+  addDays,
+  addMonths,
+  buildMonthGrid,
+  startOfWeek,
+  ymd,
+} from '@/utils/calendar'
 
 /** Clé du jour d'un événement : date `YYYY-MM-DD` pour une journée entière. */
 function eventDayKey(e: PedaCalendarEvent): string {
@@ -70,12 +39,6 @@ function eventTime(e: PedaCalendarEvent): string {
   if (e.allDay) return ''
   const d = new Date(e.start)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
-/** Grille du mois : 6 semaines de 7 jours, du lundi au dimanche. */
-function buildMonthGrid(year: number, month: number): Date[] {
-  const gridStart = startOfWeek(new Date(year, month, 1))
-  return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i))
 }
 
 export default function PedaCalendrier() {

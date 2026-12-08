@@ -74,7 +74,8 @@ src/
                         CreateAB, Sourcing, ListeNoire, RelanceCommercial…
     entreprise/         DashboardEntreprise, FormulaireAB, GestionApprentis,
                         GestionRDV, ProfilsMatches
-    formateur/          DashboardFormateur — prochaine séance et compteurs
+    formateur/          DashboardFormateur — prochaine séance et compteurs ;
+                        CalendrierFormateur — planning mensuel et indisponibilités
     admin/              AdminUsers
     peda/               SuiviAbsences
     profile/            ProfilePage
@@ -100,7 +101,7 @@ src/
   data/                 Static data: NAF codes, Reunion communes, sectors,
                         candidate templates, mock data
   utils/                Helpers: age, slug, trainingDays, interview, classmarker,
-                        lazyWithRetry, companyErrors
+                        lazyWithRetry, companyErrors, calendar (grille mensuelle partagée)
   services/             Singleton services: sanitizeHtml (DOMPurify wrapper)
   lib/                  Library-level utilities
     sessionGuard.ts     Global fetch() 401 interceptor — auto-logout on session expiry
@@ -200,6 +201,7 @@ Comptes créés par le Peda depuis la fiche formateur (`/peda/formateurs/:id`), 
 | Path | Component | Purpose |
 |------|-----------|---------|
 | `/formateur` | `DashboardFormateur` | Prochaine séance (aujourd'hui inclus) et compteurs séances à venir / passées |
+| `/formateur/calendrier` | `CalendrierFormateur` | Planning mensuel (séances) et déclaration des jours indisponibles, retrait d'une plage |
 
 ## Commands
 

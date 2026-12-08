@@ -424,13 +424,29 @@ Journal d'une fiche formateur : **append-only**, une ligne par événement (cré
 |-------|------|-------|
 | `_id` | string | UUID |
 | `formateur_id` | string | required, indexé avec `at` |
-| `action` | enum | `formateur_created` \| `formateur_updated` \| `note` \| `formateur_deleted` \| `account_created` \| `account_password_reset` \| `account_deleted` |
-| `changes` | array | diff des champs modifiés (`formateur_updated`) : `{ field: 'name' \| 'email' \| 'phone' \| 'comment', from, to }` ; vide pour une création, une note ou une action de compte |
-| `note` | string \| null | texte libre d'une note Peda (≤ 2 000 car.) |
+| `action` | enum | `formateur_created` \| `formateur_updated` \| `note` \| `formateur_deleted` \| `account_created` \| `account_password_reset` \| `account_deleted` \| `unavailability_created` \| `unavailability_deleted` \| `seance_forced` |
+| `changes` | array | diff des champs modifiés (`formateur_updated`) : `{ field: 'name' \| 'email' \| 'phone' \| 'comment', from, to }` ; vide pour une création, une note, une action de compte ou d'indisponibilité |
+| `note` | string \| null | texte libre d'une note Peda (≤ 2 000 car.) ; porte aussi le libellé d'une indisponibilité créée / retirée et le contournement `seance_forced` |
 | `actor_id`, `actor_name` | number / string \| null | auteur de l'action (`users.id` + nom au moment de l'action) |
 | `at` | Date | horodatage serveur |
 
 `{ formateur_id: 1, at: -1 }` — la fiche lit le journal du plus récent au plus ancien (300 entrées max).
+
+## Collection: formateur_availability
+
+Indisponibilités déclarées par un formateur (#1084), depuis son espace (`/formateur/calendrier`) ou saisies par le Peda pour son compte. Journées entières, bornes **incluses** ; les plages peuvent se chevaucher, la lecture les fusionne. Le blocage d'affectation est serveur : une séance ne peut pas être créée — ni déplacée — sur un jour couvert, sauf contournement explicite du Peda, journalisé `seance_forced` dans `formateur_history`.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `_id` | string | UUID |
+| `formateur_id` | string | required — `formateurs._id` |
+| `from_date` | string | required — premier jour indisponible, `YYYY-MM-DD` |
+| `to_date` | string | required — dernier jour indisponible, `YYYY-MM-DD` (égal à `from_date` pour une journée) |
+| `reason` | string \| null | motif libre (≤ 200 car.) |
+| `created_by` | string | `formateur` (déclaration depuis l'espace) ou `users.id` du Peda (saisie pour le compte) |
+| `created_at` | Date | horodatage serveur |
+
+`{ formateur_id: 1, from_date: -1 }` et `{ formateur_id: 1, to_date: 1 }` — lecture d'une fiche et recherche de la plage couvrant une date (`from_date <= date <= to_date`). Aucun index unique : les chevauchements sont permis. La suppression d'une fiche formateur supprime ses indisponibilités (elles n'ont plus de sens), alors que son journal est conservé.
 
 ## Collection: seances
 

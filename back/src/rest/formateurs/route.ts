@@ -5,9 +5,12 @@ import {
     addNote,
     create,
     createAccount,
+    createAvailability,
     deleteAccount,
+    deleteAvailability,
     get,
     list,
+    listAvailability,
     remove,
     resetAccountPassword,
     update,
@@ -30,3 +33,8 @@ router.delete('/:id', ...access, remove);
 router.post('/:id/account', ...access, json, createAccount);
 router.put('/:id/account', ...access, json, resetAccountPassword);
 router.delete('/:id/account', ...access, deleteAccount);
+// Indisponibilités : le Peda peut en déclarer une pour le compte du formateur
+// (appel téléphonique) et retirer une déclaration.
+router.get('/:id/availability', ...access, listAvailability);
+router.post('/:id/availability', ...access, json, createAvailability);
+router.delete('/:id/availability/:availabilityId', ...access, deleteAvailability);

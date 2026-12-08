@@ -1231,6 +1231,11 @@ export class EmargementService {
             userId,
         );
 
+        // Le contrôle est serveur : un appel direct ou un formulaire modifié ne
+        // doit pas pouvoir planifier un formateur indisponible. Le Peda peut
+        // forcer explicitement, l'override est alors journalisé sur la fiche.
+        const forced = await this.formateurs.assertAvailable(formateur.id, parsed.date, parsed.force);
+
         const timezone = tenantTimezone();
         const seance = await this.seances.create({
             session_id: parsed.sessionId,
@@ -1264,6 +1269,7 @@ export class EmargementService {
         });
 
         const links = this.links(seance);
+        if (forced) await this.formateurs.recordForcedSeance(formateur.id, parsed.date, userId);
         const inviteSent = await this.sendInvite(seance, links.formateurUrl, userId);
         await this.logHistory({
             seance_id: seance._id,
@@ -1328,6 +1334,8 @@ export class EmargementService {
             afternoonEnd: effectiveAfternoonEnd,
             module: patch.module !== undefined ? patch.module : current.module,
             location: patch.location !== undefined ? patch.location : current.location,
+            // Le contournement d'indisponibilité ne concerne que la mise à jour demandée.
+            force: patch.force,
         });
 
         let sessionNom = current.session_nom;
@@ -1351,6 +1359,17 @@ export class EmargementService {
             },
             userId,
         );
+
+        // Le contrôle ne s'applique que si la **date** ou le **formateur** change.
+        // Une séance antérieure à l'annuaire (`formateur_id` nul) se rattache à sa
+        // première modification : on ne la refuse pas pour une indisponibilité qui
+        // a pu être déclarée entre-temps, sinon sa première sauvegarde serait
+        // impossible. Changer une heure ne doit pas bloquer non plus.
+        const formateurChanged = current.formateur_id != null && formateur.id !== current.formateur_id;
+        let forced = false;
+        if (merged.date !== current.date || formateurChanged) {
+            forced = await this.formateurs.assertAvailable(formateur.id, merged.date, merged.force);
+        }
 
         const updated = await this.seances.update(id, {
             session_id: merged.sessionId,
@@ -1377,6 +1396,7 @@ export class EmargementService {
             invite_expires_at: linksExpiry(merged.date, current.timezone),
         });
         if (!updated) throw httpError(404, 'not_found', 'Séance introuvable');
+        if (forced) await this.formateurs.recordForcedSeance(formateur.id, merged.date, userId);
 
         // Une fenêtre retirée (après-midi supprimé) invalide les statuts saisis
         // sur ce demi-journée : on les supprime plutôt que de les laisser orphelins.
@@ -1921,6 +1941,9 @@ export class EmargementService {
         const formateurId = optionalLabel(data.formateurId, 'Le formateur', 80);
         const module = optionalLabel(data.module, 'Le module / la séquence');
         const location = optionalLabel(data.location, 'Le lieu');
+        // Seul `true` explicite force le passage : une valeur parasite ne doit
+        // jamais désarmer le contrôle d'indisponibilité.
+        const force = data.force === true;
 
         return {
             sessionId,
@@ -1942,6 +1965,7 @@ export class EmargementService {
             afternoonEnd,
             module,
             location,
+            force,
         };
     }
 

@@ -261,6 +261,11 @@ export interface CreateSeanceInput {
     module?: string | null;
     /** Lieu précis : salle, adresse, lien visio (facultatif). */
     location?: string | null;
+    /**
+     * Contournement explicite d'une indisponibilité du formateur. Réservé au
+     * Peda : la séance est créée quand même et l'override est journalisé.
+     */
+    force?: boolean;
 }
 
 export type UpdateSeanceInput = Partial<CreateSeanceInput>;

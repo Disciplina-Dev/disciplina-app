@@ -67,6 +67,9 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
   const [afternoonEnd, setAfternoonEnd] = useState(seance?.afternoonEnd ?? '14:15')
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  /** Refus 409 `unavailable` : le Peda peut forcer explicitement, l'override est journalisé. */
+  const [conflict, setConflict] = useState<string | null>(null)
+  const [force, setForce] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -142,6 +145,7 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
       afternoonEnd: hasAfternoon ? afternoonEnd : null,
       module: moduleName.trim() || null,
       location: location.trim() || null,
+      force: force || undefined,
     }
 
     setSaving(true)
@@ -154,7 +158,16 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
       }
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Enregistrement impossible')
+      const message = err instanceof Error ? err.message : 'Enregistrement impossible'
+      // Le serveur refuse un formateur indisponible (409 `unavailable`) : on
+      // propose un contournement explicite, jamais silencieux.
+      if ((err as { code?: string }).code === 'unavailable') {
+        setConflict(message)
+        setForce(false)
+        setError(null)
+      } else {
+        setError(message)
+      }
     } finally {
       setSaving(false)
     }
@@ -200,7 +213,11 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
               label="Date"
               type="date"
               value={date}
-              onChange={(event) => setDate(event.target.value)}
+              onChange={(event) => {
+                setDate(event.target.value)
+                setConflict(null)
+                setForce(false)
+              }}
               required
             />
           </div>
@@ -306,12 +323,20 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
               <FormateurPicker
                 selectedId={formateurId}
                 currentName={formateurName}
+                currentEmail={formateurEmail}
+                date={date}
                 onSelect={(formateur: Formateur) => {
                   setFormateurId(formateur.id)
                   setFormateurName(formateur.name)
                   setFormateurEmail(formateur.email)
+                  setConflict(null)
+                  setForce(false)
                 }}
-                onClear={() => setFormateurId(null)}
+                onClear={() => {
+                  setFormateurId(null)
+                  setConflict(null)
+                  setForce(false)
+                }}
               />
               <p className="text-xs text-[var(--ds-text-subtle)]">
                 Sélectionnez une fiche de l’annuaire, ou saisissez un nouveau formateur : sa fiche sera créée
@@ -326,6 +351,8 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
                 onChange={(event) => {
                   setFormateurName(event.target.value)
                   setFormateurId(null)
+                  setConflict(null)
+                  setForce(false)
                 }}
                 required
               />
@@ -337,6 +364,8 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
                 onChange={(event) => {
                   setFormateurEmail(event.target.value)
                   setFormateurId(null)
+                  setConflict(null)
+                  setForce(false)
                 }}
                 hint="Recevra le lien de gestion de la feuille."
                 required
@@ -405,6 +434,26 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
               {error}
             </p>
           )}
+
+          {conflict && (
+            <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--ds-danger)]/30 bg-[var(--ds-danger-bg)] px-4 py-3">
+              <p role="alert" className="text-[13px] font-semibold text-[var(--ds-danger)]">
+                {conflict}
+              </p>
+              <label className="flex items-start gap-2 text-[12px] text-[var(--ds-text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={force}
+                  onChange={(event) => setForce(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--ds-border)] text-[var(--ds-danger)]"
+                />
+                <span>
+                  Planifier malgré cette indisponibilité. Le contournement est journalisé sur la fiche du
+                  formateur, qui en garde la trace.
+                </span>
+              </label>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-[var(--ds-border)] px-6 py-4">
@@ -412,7 +461,11 @@ export default function SeanceFormModal({ seance, onClose, onSaved }: SeanceForm
             Annuler
           </Button>
           <Button type="submit" isLoading={saving}>
-            {editing ? 'Enregistrer' : 'Créer et inviter le formateur'}
+            {force
+              ? 'Planifier malgré l’indisponibilité'
+              : editing
+                ? 'Enregistrer'
+                : 'Créer et inviter le formateur'}
           </Button>
         </div>
       </form>

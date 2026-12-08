@@ -26,7 +26,13 @@ async function staffCall<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(`/api/emargement${path}`, init)
   const body = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new Error(typeof body?.error === 'string' ? body.error : `Requête émargement échouée (${res.status})`)
+    // Le code stable (`unavailable`, `signed`, `window`…) permet au formulaire
+    // de proposer le bon recours, sans se fier au texte du message.
+    const error = new Error(
+      typeof body?.error === 'string' ? body.error : `Requête émargement échouée (${res.status})`,
+    ) as Error & { code?: string }
+    if (typeof body?.code === 'string') error.code = body.code
+    throw error
   }
   return body as T
 }

@@ -20,6 +20,7 @@ import { EmargementModel } from './schemas/emargement.schema';
 import { EmargementHistoryModel } from './schemas/emargementHistory.schema';
 import { FormateurModel } from './schemas/formateur.schema';
 import { FormateurHistoryModel } from './schemas/formateurHistory.schema';
+import { FormateurAvailabilityModel } from './schemas/formateurAvailability.schema';
 import { AbDriveConfigModel } from './schemas/abDriveConfig.schema';
 import { DriveFolderConfigModel } from './schemas/driveFolderConfig.schema';
 import { QuestionnaireAttemptModel, QuestionnaireModel } from './schemas/questionnaire.schema';
@@ -61,6 +62,7 @@ export function getModels() {
         EmargementHistory: modelOn(region, EmargementHistoryModel),
         Formateur: modelOn(region, FormateurModel),
         FormateurHistory: modelOn(region, FormateurHistoryModel),
+        FormateurAvailability: modelOn(region, FormateurAvailabilityModel),
         AbDriveConfig: modelOn(region, AbDriveConfigModel),
         DriveFolderConfig: modelOn(region, DriveFolderConfigModel),
         Questionnaire: modelOn(region, QuestionnaireModel),

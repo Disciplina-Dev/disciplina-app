@@ -77,3 +77,32 @@ export async function remove(req: AuthRequest, res: Response): Promise<void> {
         sendError(res, error, 'Formateur deletion failed');
     }
 }
+
+// ── Indisponibilités (saisie pour le compte du formateur) ────────────────
+
+export async function listAvailability(req: AuthRequest, res: Response): Promise<void> {
+    try {
+        res.json({ unavailabilities: await service.unavailabilitiesFor(String(req.params.id)) });
+    } catch (error) {
+        sendError(res, error, 'Formateur availability list failed');
+    }
+}
+
+export async function createAvailability(req: AuthRequest, res: Response): Promise<void> {
+    try {
+        res.status(201).json({
+            unavailability: await service.createUnavailability(String(req.params.id), req.body, req.user.id),
+        });
+    } catch (error) {
+        sendError(res, error, 'Formateur availability creation failed');
+    }
+}
+
+export async function deleteAvailability(req: AuthRequest, res: Response): Promise<void> {
+    try {
+        await service.deleteUnavailability(String(req.params.id), String(req.params.availabilityId), req.user.id);
+        res.status(204).end();
+    } catch (error) {
+        sendError(res, error, 'Formateur availability deletion failed');
+    }
+}

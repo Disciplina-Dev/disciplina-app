@@ -47,6 +47,9 @@ const ACTION_LABELS: Record<FormateurHistoryEntry['action'], string> = {
   account_created: 'Accès créé',
   account_password_reset: 'Mot de passe réinitialisé',
   account_deleted: 'Accès retiré',
+  unavailability_created: 'Indisponibilité déclarée',
+  unavailability_deleted: 'Indisponibilité retirée',
+  seance_forced: 'Séance planifiée malgré l’indisponibilité',
 }
 
 const ACTION_TONES: Record<FormateurHistoryEntry['action'], 'success' | 'accent' | 'purple' | 'danger'> = {
@@ -57,6 +60,9 @@ const ACTION_TONES: Record<FormateurHistoryEntry['action'], 'success' | 'accent'
   account_created: 'success',
   account_password_reset: 'accent',
   account_deleted: 'danger',
+  unavailability_created: 'accent',
+  unavailability_deleted: 'purple',
+  seance_forced: 'danger',
 }
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {

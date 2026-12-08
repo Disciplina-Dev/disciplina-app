@@ -10,6 +10,7 @@ import { SeanceModel } from '../../src/db/mongo/schemas/seance.schema';
 import { EmargementModel } from '../../src/db/mongo/schemas/emargement.schema';
 import { FormateurModel } from '../../src/db/mongo/schemas/formateur.schema';
 import { FormateurHistoryModel } from '../../src/db/mongo/schemas/formateurHistory.schema';
+import { FormateurAvailabilityModel } from '../../src/db/mongo/schemas/formateurAvailability.schema';
 
 const CLEARED_TABLES = [
     'mcp_audit_log',
@@ -83,4 +84,5 @@ export async function dropMongo(): Promise<void> {
     // mauvaise fiche (l'espace formateur servirait les données d'un autre).
     await FormateurModel.deleteMany({});
     await FormateurHistoryModel.deleteMany({});
+    await FormateurAvailabilityModel.deleteMany({});
 }

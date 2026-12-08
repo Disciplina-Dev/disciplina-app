@@ -1,9 +1,11 @@
 import { FormateurHistoryRepository } from '../repositories/mongo/FormateurHistoryRepository';
 import { FormateurRepository, normalizeFormateurEmail } from '../repositories/mongo/FormateurRepository';
+import { FormateurAvailabilityRepository } from '../repositories/mongo/FormateurAvailabilityRepository';
 import { SeanceRepository } from '../repositories/mongo/SeanceRepository';
 import {
     FORMATEUR_CHANGE_FIELDS,
     Formateur,
+    FormateurAvailability,
     FormateurChange,
     FormateurChangeField,
     FormateurHistoryEntry,
@@ -14,7 +16,7 @@ import { httpError } from './httpError';
 import { passwordPolicyViolations, permissionToId, roleToId, UserService } from './UserService';
 import { UserDeletionError, UserDeletionService } from './UserDeletionService';
 import { JobRole, Permission } from '../types/user.types';
-import { localDate } from '../utils/zonedTime';
+import { isIsoDate, localDate } from '../utils/zonedTime';
 import { tenantTimezone } from '../config/tenant';
 
 const NAME_MAX = 120;
@@ -22,6 +24,10 @@ const EMAIL_MAX = 200;
 const PHONE_MAX = 40;
 const COMMENT_MAX = 2000;
 const NOTE_MAX = 2000;
+/** Motif d'une indisponibilité : court, il s'affiche dans le calendrier. */
+const REASON_MAX = 200;
+/** Une déclaration ne peut pas couvrir plus d'un an : borne la saisie et le calendrier. */
+const MAX_UNAVAILABILITY_DAYS = 366;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Une session animée, avec ses compteurs, pour le résumé de la fiche. */
@@ -54,6 +60,27 @@ export interface FormateurDto {
     /** Accès à l'espace formateur. `userId: null` = fiche sans compte. */
     account: FormateurAccountDto;
     stats: FormateurStatsDto;
+    /** Indisponibilités à venir, pour informer le sélecteur de séance. */
+    unavailabilities: FormateurAvailabilityDto[];
+}
+
+/** Une plage d'indisponibilité, bornes incluses. */
+export interface FormateurAvailabilityDto {
+    id: string;
+    fromDate: string;
+    toDate: string;
+    reason: string | null;
+    /** `formateur` = déclarée depuis l'espace, `peda` = saisie par le staff. */
+    createdBy: 'formateur' | 'peda';
+    createdAt: string;
+}
+
+/** Calendrier d'un formateur : ses séances et ses indisponibilités sur une fenêtre. */
+export interface FormateurCalendarDto {
+    fromDate: string;
+    toDate: string;
+    seances: FormateurSeanceDto[];
+    unavailabilities: FormateurAvailabilityDto[];
 }
 
 export interface FormateurAccountDto {
@@ -147,6 +174,36 @@ function toIso(value: Date | string): string {
     return new Date(value).toISOString();
 }
 
+/** `2026-12-12` → `12/12/2026`, pour les messages et le journal. */
+function frDate(value: string): string {
+    return value.split('-').reverse().join('/');
+}
+
+function requiredIsoDate(value: unknown, label: string): string {
+    if (!isIsoDate(value)) throw httpError(400, 'validation', `${label} doit être au format AAAA-MM-JJ`);
+    return value;
+}
+
+/** Nombre de jours entre deux dates `YYYY-MM-DD` (bornes incluses). */
+function daysBetween(fromDate: string, toDate: string): number {
+    const toUtc = (value: string): number => {
+        const [year, month, day] = value.split('-').map(Number);
+        return Date.UTC(year, month - 1, day);
+    };
+    return Math.round((toUtc(toDate) - toUtc(fromDate)) / 86_400_000) + 1;
+}
+
+function availabilityDto(availability: FormateurAvailability): FormateurAvailabilityDto {
+    return {
+        id: availability._id,
+        fromDate: availability.from_date,
+        toDate: availability.to_date,
+        reason: availability.reason ?? null,
+        createdBy: availability.created_by === 'formateur' ? 'formateur' : 'peda',
+        createdAt: toIso(availability.created_at),
+    };
+}
+
 /**
  * `users` porte un prénom et un nom séparés, la fiche un nom libre. On coupe au
  * premier espace : « Jean Dupont » → Jean / Dupont. Les noms composés restent
@@ -237,13 +294,19 @@ export class FormateurService {
         private readonly formateurs = new FormateurRepository(),
         private readonly history = new FormateurHistoryRepository(),
         private readonly seances = new SeanceRepository(),
+        private readonly availability = new FormateurAvailabilityRepository(),
         private readonly users = new UserService(),
         private readonly userDeletion = new UserDeletionService(),
     ) {}
 
     /** Annuaire complet avec les compteurs de chaque fiche. */
     async list(): Promise<FormateurDto[]> {
-        const [formateurs, seances] = await Promise.all([this.formateurs.findAll(), this.seances.findAllForStats()]);
+        const today = localDate(new Date(), tenantTimezone());
+        const [formateurs, seances, availability] = await Promise.all([
+            this.formateurs.findAll(),
+            this.seances.findAllForStats(),
+            this.availability.findAllFrom(today),
+        ]);
         const byId = new Map<string, Seance[]>();
         const byEmail = new Map<string, Seance[]>();
         for (const seance of seances) {
@@ -258,21 +321,32 @@ export class FormateurService {
             rows.push(seance);
             byEmail.set(key, rows);
         }
+        const unavailabilities = new Map<string, FormateurAvailability[]>();
+        for (const entry of availability) {
+            const rows = unavailabilities.get(entry.formateur_id) ?? [];
+            rows.push(entry);
+            unavailabilities.set(entry.formateur_id, rows);
+        }
         return formateurs.map((formateur) =>
-            this.toDto(formateur, [...(byId.get(formateur._id) ?? []), ...(byEmail.get(formateur.email) ?? [])]),
+            this.toDto(
+                formateur,
+                [...(byId.get(formateur._id) ?? []), ...(byEmail.get(formateur.email) ?? [])],
+                unavailabilities.get(formateur._id) ?? [],
+            ),
         );
     }
 
     /** Fiche complète : coordonnées, résumé, historique des séances et journal des saisies. */
     async get(id: string): Promise<FormateurDetailDto> {
         const formateur = await this.requireFormateur(id);
-        const [seances, history] = await Promise.all([
+        const [seances, history, availability] = await Promise.all([
             this.seances.findByFormateur(formateur._id, formateur.email),
             this.history.findByFormateur(formateur._id),
+            this.availability.findByFormateur(formateur._id),
         ]);
         const now = new Date();
         return {
-            ...this.toDto(formateur, seances),
+            ...this.toDto(formateur, seances, availability),
             seances: seances.map((seance) => seanceDto(seance, now)),
             history: history.map(historyDto),
         };
@@ -413,6 +487,9 @@ export class FormateurService {
             await this.deleteUserAccount(formateur.user_id, userId);
         }
         await this.seances.unlinkFormateur(formateur._id);
+        // Les indisponibilités n'ont plus de fiche à couvrir : elles partent avec
+        // elle, contrairement au journal qui reste comme trace des saisies.
+        await this.availability.deleteByFormateur(formateur._id);
         await this.record(formateur._id, 'formateur_deleted', [], `Fiche supprimée (${formateur.email})`, userId);
         await this.formateurs.delete(formateur._id);
     }
@@ -424,10 +501,7 @@ export class FormateurService {
      * données d'un autre.
      */
     async dashboardForUser(userId: number): Promise<FormateurDashboardDto> {
-        const formateur = await this.formateurs.findByUserId(userId);
-        if (!formateur) {
-            throw httpError(403, 'no_formateur', 'Aucune fiche formateur n’est rattachée à ce compte');
-        }
+        const formateur = await this.requireFormateurForUser(userId);
         const seances = await this.seances.findByFormateur(formateur._id, formateur.email);
         const now = new Date();
         const today = localDate(now, tenantTimezone());
@@ -440,6 +514,169 @@ export class FormateurService {
             upcomingSeanceCount: upcoming.length,
             pastSeanceCount: seances.length - upcoming.length,
         };
+    }
+
+    // ── Indisponibilités ────────────────────────────────────────────────
+    //
+    // Journées entières, bornes incluses. Le blocage qui compte est celui du
+    // serveur (`assertAvailable`, appelé par `EmargementService`) : l'interface
+    // ne fait qu'annoncer le conflit avant l'enregistrement.
+
+    /** Indisponibilités de la fiche rattachée au compte de connexion. */
+    async unavailabilitiesForUser(userId: number): Promise<FormateurAvailabilityDto[]> {
+        const formateur = await this.requireFormateurForUser(userId);
+        return this.unavailabilitiesFor(formateur._id);
+    }
+
+    /** Indisponibilités d'une fiche, lues depuis le Peda (fiche formateur). */
+    async unavailabilitiesFor(formateurId: string): Promise<FormateurAvailabilityDto[]> {
+        const formateur = await this.requireFormateur(formateurId);
+        const rows = await this.availability.findByFormateur(formateur._id);
+        return rows.map(availabilityDto);
+    }
+
+    /** Calendrier du formateur connecté : séances et indisponibilités de la fenêtre. */
+    async calendarForUser(userId: number, from: unknown, to: unknown): Promise<FormateurCalendarDto> {
+        const formateur = await this.requireFormateurForUser(userId);
+        const range = this.parseRange(from, to);
+        const now = new Date();
+        const [seances, availability] = await Promise.all([
+            this.seances.findByFormateur(formateur._id, formateur.email),
+            this.availability.findByFormateur(formateur._id),
+        ]);
+        return {
+            fromDate: range.fromDate,
+            toDate: range.toDate,
+            seances: seances
+                .filter((seance) => seance.date >= range.fromDate && seance.date <= range.toDate)
+                .sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time))
+                .map((seance) => seanceDto(seance, now)),
+            unavailabilities: availability
+                .filter((entry) => entry.to_date >= range.fromDate && entry.from_date <= range.toDate)
+                .map(availabilityDto),
+        };
+    }
+
+    /** Déclaration faite par le formateur lui-même, depuis son espace. */
+    async createUnavailabilityForUser(userId: number, input: unknown): Promise<FormateurAvailabilityDto> {
+        const formateur = await this.requireFormateurForUser(userId);
+        return this.createUnavailabilityFor(formateur, input, null);
+    }
+
+    /** Retrait d'une déclaration par son auteur : une autre fiche est refusée (404). */
+    async deleteUnavailabilityForUser(userId: number, availabilityId: string): Promise<void> {
+        const formateur = await this.requireFormateurForUser(userId);
+        await this.deleteUnavailabilityFor(formateur, availabilityId, null);
+    }
+
+    /** Saisie pour le compte d'un formateur (appel téléphonique, urgence). */
+    async createUnavailability(id: string, input: unknown, userId: number): Promise<FormateurAvailabilityDto> {
+        const formateur = await this.requireFormateur(id);
+        return this.createUnavailabilityFor(formateur, input, userId);
+    }
+
+    async deleteUnavailability(id: string, availabilityId: string, userId: number): Promise<void> {
+        const formateur = await this.requireFormateur(id);
+        await this.deleteUnavailabilityFor(formateur, availabilityId, userId);
+    }
+
+    /**
+     * Vérifie qu'un formateur est disponible à cette date. Renvoie `true` quand
+     * une indisponibilité a été **contournée** (le Peda a forcé) : l'appelant
+     * journalise alors `seance_forced` une fois la séance écrite.
+     */
+    async assertAvailable(formateurId: string, date: string, force = false): Promise<boolean> {
+        const conflict = await this.availability.findCovering(formateurId, date);
+        if (!conflict) return false;
+        if (!force) {
+            throw httpError(409, 'unavailable', `Ce formateur est indisponible le ${frDate(date)}`);
+        }
+        return true;
+    }
+
+    /** Trace d'un contournement : la séance est planifiée malgré l'indisponibilité. */
+    async recordForcedSeance(formateurId: string, date: string, userId?: number): Promise<void> {
+        await this.record(
+            formateurId,
+            'seance_forced',
+            [],
+            `Séance planifiée le ${frDate(date)} malgré l’indisponibilité déclarée`,
+            userId,
+        );
+    }
+
+    private async createUnavailabilityFor(
+        formateur: Formateur,
+        input: unknown,
+        actorUserId: number | null,
+    ): Promise<FormateurAvailabilityDto> {
+        const data = this.parseUnavailability(input);
+        const created = await this.availability.create({
+            formateur_id: formateur._id,
+            from_date: data.fromDate,
+            to_date: data.toDate,
+            reason: data.reason,
+            created_by: actorUserId == null ? 'formateur' : String(actorUserId),
+        });
+        const label =
+            data.fromDate === data.toDate
+                ? `Indisponible le ${frDate(data.fromDate)}`
+                : `Indisponible du ${frDate(data.fromDate)} au ${frDate(data.toDate)}`;
+        await this.record(
+            formateur._id,
+            'unavailability_created',
+            [],
+            data.reason ? `${label} (${data.reason})` : label,
+            actorUserId ?? undefined,
+        );
+        return availabilityDto(created);
+    }
+
+    private async deleteUnavailabilityFor(
+        formateur: Formateur,
+        availabilityId: string,
+        actorUserId: number | null,
+    ): Promise<void> {
+        const entry = await this.availability.findById(availabilityId);
+        // Une fiche ne touche qu'à ses propres déclarations : l'id d'une autre
+        // fiche est indiscernable d'un id inconnu.
+        if (!entry || entry.formateur_id !== formateur._id) {
+            throw httpError(404, 'not_found', 'Indisponibilité introuvable');
+        }
+        await this.availability.delete(entry._id);
+        const label =
+            entry.from_date === entry.to_date
+                ? `Indisponibilité du ${frDate(entry.from_date)} retirée`
+                : `Indisponibilité du ${frDate(entry.from_date)} au ${frDate(entry.to_date)} retirée`;
+        await this.record(formateur._id, 'unavailability_deleted', [], label, actorUserId ?? undefined);
+    }
+
+    private parseUnavailability(input: unknown): { fromDate: string; toDate: string; reason: string | null } {
+        const data = (input ?? {}) as Record<string, unknown>;
+        const fromDate = requiredIsoDate(data.fromDate, 'La date de début');
+        const toDate =
+            data.toDate === undefined || data.toDate === null || data.toDate === ''
+                ? fromDate
+                : requiredIsoDate(data.toDate, 'La date de fin');
+        if (toDate < fromDate) {
+            throw httpError(400, 'validation', 'La date de fin doit être postérieure à la date de début');
+        }
+        if (daysBetween(fromDate, toDate) > MAX_UNAVAILABILITY_DAYS) {
+            throw httpError(400, 'validation', 'Une indisponibilité ne peut pas dépasser un an');
+        }
+        return { fromDate, toDate, reason: optionalText(data.reason, 'Le motif', REASON_MAX) };
+    }
+
+    private parseRange(from: unknown, to: unknown): { fromDate: string; toDate: string } {
+        const fromDate = requiredIsoDate(from, 'La date de début');
+        const toDate = requiredIsoDate(to, 'La date de fin');
+        if (toDate < fromDate) {
+            throw httpError(400, 'validation', 'La date de fin doit être postérieure à la date de début');
+        }
+        if (daysBetween(fromDate, toDate) > MAX_UNAVAILABILITY_DAYS) {
+            throw httpError(400, 'validation', 'La fenêtre du calendrier ne peut pas dépasser un an');
+        }
+        return { fromDate, toDate };
     }
 
     private async deleteUserAccount(targetUserId: number, actorUserId: number): Promise<void> {
@@ -479,7 +716,7 @@ export class FormateurService {
         return { id: formateur._id, name: formateur.name, email: formateur.email };
     }
 
-    private toDto(formateur: Formateur, seances: Seance[]): FormateurDto {
+    private toDto(formateur: Formateur, seances: Seance[], available: FormateurAvailability[] = []): FormateurDto {
         return {
             id: formateur._id,
             name: formateur.name,
@@ -490,12 +727,22 @@ export class FormateurService {
             updatedAt: toIso(formateur.updated_at),
             account: { userId: formateur.user_id ?? null },
             stats: statsOf(seances),
+            unavailabilities: available.map(availabilityDto),
         };
     }
 
     private async requireFormateur(id: string): Promise<Formateur> {
         const formateur = await this.formateurs.findById(id);
         if (!formateur) throw httpError(404, 'not_found', 'Formateur introuvable');
+        return formateur;
+    }
+
+    /** Fiche du compte de connexion : jamais résolue par un identifiant client. */
+    private async requireFormateurForUser(userId: number): Promise<Formateur> {
+        const formateur = await this.formateurs.findByUserId(userId);
+        if (!formateur) {
+            throw httpError(403, 'no_formateur', 'Aucune fiche formateur n’est rattachée à ce compte');
+        }
         return formateur;
     }
 

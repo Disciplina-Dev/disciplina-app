@@ -39,7 +39,7 @@ Sources : `front/disciplina-front/src/store/authStore.ts`, `front/disciplina-fro
 | `PEDA` (+ `AD`/`GESTION`) | `/peda` | Suivi absences, alternants, sessions, formateurs, ruptures, émargements, modèles de mail |
 | `AD` / `GESTION` | `/admin` | CRUD utilisateurs, config Drive/secteurs |
 | `ENTREPRISE` | `/entreprise` | Remplir Analyse de Besoin, gérer apprentis, RDV, profils matchés |
-| `FORMATEUR` | `/formateur` | Intervenant externe : prochaine séance et compteurs. Compte créé par le Peda depuis la fiche formateur ; jamais staff (le front le renvoie dans son espace, le back refuse son jeton sur les routes internes) |
+| `FORMATEUR` | `/formateur` | Intervenant externe : prochaine séance, compteurs et planning (`/formateur/calendrier`) avec indisponibilités. Compte créé par le Peda depuis la fiche formateur ; jamais staff (le front le renvoie dans son espace, le back refuse son jeton sur les routes internes) |
 | Public (token/signature) | `/booking/:slug`, `/external/matching/:signature`, `/external/interview/:signature`, `/external/authenticate?sig=…`, `/external/cv-import/:signature` — les anciens liens `/public/{match,interview,cv-import}/:signature` (mails pré-migration) sont redirigés vers `/external/authenticate?sig=…` | Parcours invités sans compte |
 
 ---
@@ -232,6 +232,15 @@ Le « résultat attendu » vérifie les 3 portes de sortie AAAC ([`back/HOWTOTES
 - **Test vitest** : `rest/formateurs/__tests__/formateurAccount.test.ts`.
 - **Statut** : _à remplir_
 
+### 3.14 septies Espace formateur — planning et indisponibilités (#1084)
+
+- **Étapes** : (1) se connecter en formateur, onglet « Mon planning » (`/formateur/calendrier`) : la grille du mois affiche les séances (heure de début) et les jours indisponibles ; (2) cliquer un jour, saisir éventuellement un motif puis « Je suis indisponible ce jour » : le jour passe en rouge et rejoint la liste « Indisponibilités à venir » ; (3) déclarer une plage en une fois via l'API (`fromDate` + `toDate`), puis la retirer depuis la liste ou depuis le jour ; (4) côté Peda, `/peda/emargements` → « Nouvelle séance » : choisir ce formateur et une date couverte → le sélecteur signale « Indisponible ce jour » et l'enregistrement renvoie 409 `unavailable` ; cocher « Planifier malgré cette indisponibilité » et réessayer → la séance est créée ; (5) déplacer une séance existante vers un jour indisponible → 409, sauf override ; modifier seulement l'heure ou le lieu → accepté sans blocage ; (6) déclarer une indisponibilité **après** la planification d'une séance → la séance reste modifiable, et la fiche Peda remonte l'action au journal.
+- **Chaîne** : côté formateur `GET /api/formateur/calendar?from&to`, `GET|POST|DELETE /api/formateur/availability[/:id]` (`authenticateAny` + `requireRoles('FORMATEUR')`, fiche résolue par la session) → `FormateurService.calendarForUser` / `createUnavailabilityForUser` / `deleteUnavailabilityForUser` → `FormateurAvailabilityRepository` (Mongo `formateur_availability`) + `SeanceRepository.findByFormateur` ; côté Peda `GET|POST|DELETE /api/formateurs/:id/availability[/:availabilityId]` → `FormateurService.createUnavailability` / `deleteUnavailability` (auteur = `users.id`) ; blocage `EmargementService.create` / `update` → `FormateurService.assertAvailable` → 409 `unavailable` ou `seance_forced` journalisé ; le sélecteur reçoit les plages à venir dans `GET /api/formateurs`.
+- **Résultat attendu** : (1) bornes **incluses**, `fromDate === toDate` pour une journée, motif ≤ 200 caractères ; date invalide, plage inversée ou > 1 an → 400 `validation` ; (2) une fiche ne voit et ne retire que ses propres déclarations (id d'une autre fiche → 404) ; un compte sans fiche → 403 `no_formateur` ; (3) les plages peuvent se chevaucher et sont fusionnées à l'affichage ; (4) création sur un jour indisponible → 409 `{ code: 'unavailable' }` ; avec `force: true` → 201 et `seance_forced` au journal de la fiche ; (5) mise à jour bloquée **uniquement** si la date ou le formateur change — un changement d'heure / de lieu sur une séance déjà planifiée passe, même si l'indisponibilité a été déclarée ensuite ; (6) la suppression d'une fiche formateur supprime ses indisponibilités, contrairement à son journal ; (7) le calendrier ne sert que les séances et plages de la fenêtre demandée (≤ 1 an).
+- **External** : aucun.
+- **Test vitest** : `rest/formateur/__tests__/formateurCalendar.test.ts`.
+- **Statut** : _à remplir_
+
 ### 3.15 Notifications & Todos
 
 - **Étapes** : réception de notifications temps réel ; création/consultation de todos.
@@ -309,6 +318,7 @@ Tests component vitest (`back/src/**/__tests__/`), lancés par `npx vitest run` 
 | 3.14 quater Assiduité émargement | `emargement` (agrégats alternant/groupe/site, fiche alternant, feuilles incomplètes, archivage et export historique) | — |
 | 3.14 quinquies Formateurs | `formateurs` (CRUD, auto-création depuis une séance, statistiques, journal/notes) | — |
 | 3.14 sexies Espace formateur | `formateurAccount` (compte créé/réinitialisé/retiré depuis la fiche, connexion `FORMATEUR`, cloisonnement staff, tableau de bord, suppression de fiche) | — |
+| 3.14 septies Planning formateur | `formateurCalendar` (indisponibilités, calendrier, blocage création/mise à jour, override journalisé, cloisonnement) | — |
 | 3.17 MCP péda | `mcp/peda`, `mcp/pedaMasking` | — |
 | 3.15 Notifs/Todos | `authBoundary` (SSE) | flux nominal |
 | 3.16 Admin users | `directory`, `sensitive-fields` | — |

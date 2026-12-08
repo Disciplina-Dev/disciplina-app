@@ -27,6 +27,25 @@ export interface Formateur {
     updated_at: Date | string;
 }
 
+/**
+ * Plage d'indisponibilité déclarée par un formateur : journées **incluses**
+ * (`from_date` = `to_date` pour une seule journée), au format `YYYY-MM-DD`.
+ * Les plages peuvent se chevaucher, la lecture les fusionne à l'affichage.
+ */
+export interface FormateurAvailability {
+    _id: string;
+    formateur_id: string;
+    /** Premier jour indisponible, inclus. */
+    from_date: string;
+    /** Dernier jour indisponible, inclus. */
+    to_date: string;
+    /** Motif libre (≤ 200 caractères), facultatif. */
+    reason: string | null;
+    /** `formateur` (déclaration depuis l'espace) ou `users.id` (saisie par le Peda). */
+    created_by: string;
+    created_at: Date | string;
+}
+
 /** Champs tracés dans le journal d'une fiche formateur. */
 export const FORMATEUR_CHANGE_FIELDS = ['name', 'email', 'phone', 'comment'] as const;
 export type FormateurChangeField = (typeof FORMATEUR_CHANGE_FIELDS)[number];
@@ -45,6 +64,9 @@ export const FORMATEUR_HISTORY_ACTIONS = [
     'account_created',
     'account_password_reset',
     'account_deleted',
+    'unavailability_created',
+    'unavailability_deleted',
+    'seance_forced',
 ] as const;
 export type FormateurHistoryAction = (typeof FORMATEUR_HISTORY_ACTIONS)[number];
 

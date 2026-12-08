@@ -1,5 +1,5 @@
-import { Outlet, useNavigate } from 'react-router-dom'
-import { IconLogout, IconUser } from '@/components/ui/icons'
+import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { IconCalendar, IconDashboard, IconLogout, IconUser } from '@/components/ui/icons'
 import Logo from '@/components/ui/Logo'
 import ThemeToggle from '@/components/ui/ThemeToggle'
 import RouteBreadcrumb from '@/components/ui/RouteBreadcrumb'
@@ -13,8 +13,9 @@ const ACCENT = '#B45309'
  *
  * Volontairement plus légère que les espaces internes : pas de barre latérale,
  * pas de sélecteur d'espace, pas de cloche de notifications. Un intervenant
- * consulte son planning depuis un téléphone, il n'a qu'une section. La seule
- * navigation est l'en-tête, et la déconnexion reste toujours visible.
+ * consulte son planning depuis un téléphone, il n'a qu'une poignée de
+ * sections : la navigation tient dans deux onglets sous l'en-tête, et la
+ * déconnexion reste toujours visible.
  */
 export default function FormateurLayout() {
   const currentUser = useCurrentUser()
@@ -25,6 +26,14 @@ export default function FormateurLayout() {
     void logout()
     navigate('/')
   }
+
+  const tabClass = ({ isActive }: { isActive: boolean }) =>
+    [
+      'flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13px] font-semibold transition-colors',
+      isActive
+        ? 'border-[#B45309] text-[#B45309]'
+        : 'border-transparent text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]',
+    ].join(' ')
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
@@ -62,6 +71,22 @@ export default function FormateurLayout() {
           </button>
         </div>
       </header>
+
+      <nav
+        aria-label="Navigation de l’espace formateur"
+        className="shrink-0 border-b border-[var(--ds-border)] bg-[var(--ds-surface)] px-4 sm:px-6"
+      >
+        <div className="mx-auto flex max-w-[1000px] gap-1">
+          <NavLink to="/formateur" end className={tabClass}>
+            <IconDashboard width={15} height={15} />
+            Tableau de bord
+          </NavLink>
+          <NavLink to="/formateur/calendrier" className={tabClass}>
+            <IconCalendar width={15} height={15} />
+            Mon planning
+          </NavLink>
+        </div>
+      </nav>
 
       <main id="contenu-principal" tabIndex={-1} className="ds-scroll flex-1 overflow-y-auto overflow-x-hidden">
         <Outlet />

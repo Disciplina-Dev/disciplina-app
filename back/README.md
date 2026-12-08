@@ -49,8 +49,9 @@ src/
   repositories/
     mysql/              18 repositories: UserRepository, CompanyRepository, CompanyBlacklistRepository,
                         MatchLinkRepository, InterviewAccessRepository, FilizRepository…
-    mongo/              20 repositories: CandidateRepository, OfferRepository, NeedsAnalysisRepository,
-                        SeanceRepository, EmargementRepository, FormateurRepository…
+    mongo/              22 repositories: CandidateRepository, OfferRepository, NeedsAnalysisRepository,
+                        SeanceRepository, EmargementRepository, FormateurRepository,
+                        FormateurAvailabilityRepository…
   services/             ~30 services: CompaniesService, CompaniesBlacklistService, UserService,
                         CandidateService, OfferService, NeedsAnalysisService, KpiService, PdfService,
                         pagination (cursor pagination helpers)
@@ -73,8 +74,8 @@ src/
     notifications/      SSE notification stream
     peda/               Péda: drafts, alternants, sessions, SA (séquences), ruptures (see scheduler/)
     emargement/         Péda: feuilles d'émargement — staff séances + assiduité + exports (§8) + lien formateur / QR alternant publics
-    formateurs/         Péda: annuaire des formateurs — fiches, statistiques d'heures, journal des saisies et notes + gestion du compte de connexion à l'espace formateur
-    formateur/          Espace formateur (`FORMATEUR` only): `GET /me` — prochaine séance et compteurs, résolus par la session
+    formateurs/         Péda: annuaire des formateurs — fiches, statistiques d'heures, journal des saisies et notes, gestion du compte de connexion et déclaration d'indisponibilités pour leur compte
+    formateur/          Espace formateur (`FORMATEUR` only): `GET /me` (prochaine séance et compteurs), `GET /calendar` (séances + indisponibilités), `GET|POST|DELETE /availability` — tout est résolu par la session
     mailTemplates/      Mail templates CRUD
     sectorSettings/     Sector reference settings
     filiz/              Filiz ERP endpoints
@@ -308,9 +309,13 @@ In dev, `JWT_SECRET` and `SESSION_SECRET` warn if set to known insecure values. 
   [`CONVENTION.md`](./CONVENTION.md#schema-migrations)
 
 ### MongoDB (`human_ressources`)
-- 13 collections: `candidates`, `candidate_history`, `candidate_avatars`, `offers`,
-  `needs_analysis`, `notifications`, `mail_templates`, `mail_signatures`, `ab_drive_config`,
-  `drive_folder_config`, `questionnaires`, `questionnaire_attempts`, `jobs`
+- 27 collections: `candidates`, `candidate_history`, `candidate_avatars`, `offers`, `offer_history`,
+  `needs_analysis`, `notifications`, `mail_templates`, `mail_signatures`, `commercial_signatures`,
+  `ab_drive_config`, `drive_folder_config`, `questionnaires`, `questionnaire_attempts`, `kpis`,
+  `alternants`, `alternant_sequences`, `ruptures`, `sessions`, `filiz_degrees`, `filiz_classes`,
+  `seances`, `emargements`, `emargement_history`, `formateurs`, `formateur_history`,
+  `formateur_availability`
+  (28 avec `jobs`, morte : voir ci-dessous)
 - ⚠️ `jobs` is **dead**: replaced by `offers` + `offers.matching`, no code reads it, yet
   `mongo-init.js:28` still creates it. See `docs/AUDIT.md` §6.3.
 - Schema reference: [`database/mongodb/mongo-schema.md`](../database/mongodb/mongo-schema.md)

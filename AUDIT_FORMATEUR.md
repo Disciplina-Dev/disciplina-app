@@ -126,9 +126,9 @@ connexion**.
 |---|---|---|---|---|
 | 1 | Identité formateur (accès à un espace personnel) | ⚠️ PARTIEL (lot 1) | Compte `users` `JobRole.FORMATEUR` (id 7), login mot de passe, cookies staff, refresh tokens ; espace `/formateur` + `GET /api/formateur/me` ; gestion du compte depuis la fiche Peda | Session longue dédiée côté formateur (aujourd'hui : cookies staff partagés, 15 min + refresh), cookies dédiés, journal de connexion |
 | 2 | « Prochain créneau » | ⚠️ PARTIEL (lot 1) | `findByFormateur`, dates locales ; `GET /api/formateur/me` renvoie la prochaine séance (aujourd'hui inclus, fuseau du tenant) et les compteurs, affichés sur `/formateur` | Lien d'émargement depuis l'espace, vue détaillée du créneau |
-| 3 | Calendrier des séances | ⚠️ PARTIEL | Séances datées ; grille mois existante côté Peda (Google) | Vue calendrier locale (pas Google), agrégation séances + indispos |
-| 4 | Indisponibilités déclarées par le formateur | ❌ ABSENT | — | Collection, CRUD, UI calendrier |
-| 5 | Blocage de l'affectation sur un jour indisponible | ❌ ABSENT | `resolveForSeance`, formulaire de séance | Contrôle serveur à la création **et** à la modification, retour 409, contournement Peda journalisé |
+| 3 | Calendrier des séances | ✅ FAIT (lot 1 bis) | Vue calendrier locale `/formateur/calendrier` (grille mensuelle, séances + indisponibilités), alimentée par `GET /api/formateur/calendar` | Fusion visuelle des plages contiguës, vue semaine |
+| 4 | Indisponibilités déclarées par le formateur | ✅ FAIT (lot 1 bis) | Collection `formateur_availability`, CRUD API + calendrier, déclaration et retrait depuis l'espace ; saisie pour le compte du Peda via l'API | Écran Peda de saisie sur la fiche (L6) |
+| 5 | Blocage de l'affectation sur un jour indisponible | ✅ FAIT (lot 1 bis) | `FormateurService.assertAvailable` appelé par `EmargementService.create`/`update` (409 `unavailable`), override Peda `force` journalisé `seance_forced`, sélecteur informé | — |
 | 6 | « Mes séances » filtrable (passées / à venir) | ⚠️ PARTIEL | Liste complète des séances de la fiche | Endpoint filtré/paginé, onglets, filtres date/session, lien émargement |
 | 7 | « Mes documents » sur Drive | ❌ ABSENT | `GoogleDriveService` complet, `multer` | Métadonnées, upload/download proxifiés, quotas, erreurs Drive |
 | 8 | Section Peda de liaison Drive | ❌ ABSENT | Motif « config en base » (`DriveFolderConfig`) | Choix du compte de stockage, navigation des dossiers, test, alerte de reconnexion |
@@ -550,8 +550,10 @@ Chemin critique : **L1 → L3** (l'indisponibilité n'a de sens qu'avec une iden
 **L4 → L5** (pas de documents sans destination). L2 peut avancer en parallèle de L4.
 
 > **Avancement.** **L1 est livré** sous une forme réduite (compte `users` au lieu de la signature
-> d'accès, cookies staff au lieu de cookies dédiés) : voir le journal des lots au **§11**. Les lots
-> L2 à L6 restent à faire.
+> d'accès, cookies staff au lieu de cookies dédiés) : voir le journal des lots au **§11**. Le cœur
+> de **L3** (calendrier, indisponibilités, blocage serveur + override journalisé) est livré au
+> **lot 1 bis** (§11), ainsi que la vue calendrier des séances. L2 (liste paginée des séances),
+> L4/L5 (Drive + documents) et L6 (finitions) restent à faire.
 
 ---
 
@@ -638,8 +640,47 @@ inversée) et la coquille se limite à un accueil, sans calendrier, documents ni
   déconnectent mutuellement ; l'audit recommande `disc_fat`/`disc_frt`/`disc_fcsrf`.
 - Journal de connexion formateur et bouton « déconnecter tous les appareils » explicite (la
   réinitialisation de mot de passe le fait déjà, sans le dire).
-- L2 (mes séances paginées), L3 (calendrier + indisponibilités + blocage), L4/L5 (Drive + documents),
-  L6 (finitions).
+- L2 (mes séances paginées), L4/L5 (Drive + documents), L6 (finitions).
+
+### Lot 1 bis — Planning et indisponibilités (#1084, livré le 2026-12-08)
+
+**Périmètre livré** — le cœur de L3 : la vue calendrier locale, le CRUD des indisponibilités et le
+blocage serveur à la création / modification de séance, avec override Peda journalisé. Le
+`sélecteur de formateur` est informé avant l'envoi. Restent hors de ce lot la saisie pour le compte
+du formateur **depuis la fiche** (l'API existe, l'écran viendra avec L6) et la liste paginée
+« Mes séances » (L2).
+
+| Domaine | Livré |
+|---|---|
+| Base | collection `formateur_availability` (`_id`, `formateur_id`, `from_date`, `to_date`, `reason`, `created_by`, `created_at`), index `{formateur_id, from_date}` et `{formateur_id, to_date}` ; aucune migration MySQL |
+| Backend service | `FormateurService.calendarForUser`, `unavailabilitiesForUser`/`For`, `createUnavailabilityForUser`/`For`, `deleteUnavailabilityForUser`/`For`, `assertAvailable`, `recordForcedSeance` ; `EmargementService.create`/`update` appellent `assertAvailable` |
+| Backend routes | formateur : `GET /api/formateur/calendar?from&to`, `GET|POST|DELETE /api/formateur/availability[/:id]` ; Peda : `GET|POST|DELETE /api/formateurs/:id/availability[/:availabilityId]` |
+| Journal fiche | actions `unavailability_created`, `unavailability_deleted`, `seance_forced` |
+| DTO | `unavailabilities` dans `FormateurDto` (plages à venir, pour le sélecteur) ; `FormateurCalendarDto` |
+| Front | `utils/calendar.ts` (grille extraite de `PedaCalendrier`, sans changement de comportement), `pages/formateur/CalendrierFormateur.tsx`, onglets `FormateurLayout`, `FormateurPicker` informé (`date` + e-mail), `SeanceFormModal` (alerte proactive + case « planifier malgré l'indisponibilité ») |
+| Tests | `rest/formateur/__tests__/formateurCalendar.test.ts` (9 tests : calendrier, validation, cloisonnement, annuaire, blocage création/mise à jour, override, non-régression d'une séance déjà planifiée) |
+| Docs | `CHANGELOG.md` + copie front, `mongo-schema.md`, `E2E.md` §3.14 septies, `back/README.md`, `front/disciplina-front/README.md`, ce journal |
+
+**Décisions prises pendant le lot**
+
+- Le contrôle ne s'applique à la **mise à jour** que si la date ou le formateur change : changer
+  une heure, ou déclarer une indisponibilité *a posteriori*, ne fige pas une séance existante.
+- Le DTO `createdBy` expose `formateur` | `peda` plutôt que l'id brut : l'UI n'a pas besoin de
+  savoir quel membre du staff a saisi la plage, le journal le porte.
+- `assertAvailable` renvoie `true` en cas de contournement : l'`seance_forced` n'est journalisé
+  qu'**après** l'écriture de la séance, pour ne pas tracer un override qui a échoué.
+- Une plage est bornée à **un an** et ses bornes sont incluses ; les chevauchements sont autorisés
+  (fusionnés à l'affichage), ce qui évite de refuser une déclaration partielle.
+- La suppression d'une fiche supprime ses indisponibilités, mais **conserve** son journal.
+- `utils/calendar.ts` est un refactor sans changement de comportement : `PedaCalendrier` importe
+  désormais la grille au lieu de la redéfinir.
+
+**Reste à faire sur L3**
+
+- Écran Peda de saisie / retrait d'une indisponibilité pour le compte du formateur sur
+  `FicheFormateur` (l'API `GET|POST|DELETE /api/formateurs/:id/availability` est prête).
+- Notification au formateur et au Peda lors d'un conflit évité (D9), fusion visuelle des plages
+  contiguës, et demi-journée (D4, option ultérieure).
 
 ---
 
