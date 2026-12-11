@@ -142,7 +142,7 @@ const EXACT_MESSAGES: Record<string, string> = {
     "Ce groupe n'appartient pas à la personne assignée.",
   'Provide either groupId or groupName, not both':
     'Choisissez un groupe existant ou saisissez un nouveau nom, pas les deux.',
-  'Only one FAVORITE allowed': 'Un seul favori est autorisé.',
+  'Only one IMMERSING allowed': 'Une seule immersion est autorisée.',
 
   // --- Google / Drive ---
   'Google account not connected':

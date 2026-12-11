@@ -249,15 +249,17 @@ describe('MatchAccessService', () => {
         ).rejects.toThrow(/consentement.*partage|data_sharing/i);
     });
 
-    it('notifies RHs when the company requests an interview or marks a coup de cœur', async () => {
+    it('notifies RHs when the company requests an interview, an immersion or a contract', async () => {
         const suffix = Date.now();
         const rh = await createRhUser(suffix);
         const offerId = `job-matchaccess-answers-${suffix}`;
         const interviewId = `cand-matchaccess-interview-${suffix}`;
         const favoriteId = `cand-matchaccess-favorite-${suffix}`;
+        const contractId = `cand-matchaccess-contract-${suffix}`;
         await Promise.all([
             seedCandidateDoc(interviewId, suffix, true),
             seedCandidateDoc(favoriteId, suffix + 1, true),
+            seedCandidateDoc(contractId, suffix + 2, true),
         ]);
 
         await seedOffer({
@@ -281,6 +283,14 @@ describe('MatchAccessService', () => {
                     sex: Sex.NONE,
                     status: MatchedCandidateStatus.ACCEPTED,
                 },
+                {
+                    id: contractId,
+                    full_name: `Candidat Contrat ${suffix}`,
+                    email: `candidate-contract-${suffix}@test.local`,
+                    age: 24,
+                    sex: Sex.NONE,
+                    status: MatchedCandidateStatus.ACCEPTED,
+                },
             ],
         });
 
@@ -290,17 +300,24 @@ describe('MatchAccessService', () => {
             rhUserId: rh.id,
             rhEmail: rh.email,
             companyEmail: `company-${suffix}@test.local`,
-            candidates: [{ id: interviewId }, { id: favoriteId }],
+            candidates: [{ id: interviewId }, { id: favoriteId }, { id: contractId }],
         });
 
         await service.submitAnswers(session.signature, [
             { candidateId: interviewId, status: MatchedCandidateStatus.INTERVIEW },
             { candidateId: favoriteId, status: MatchedCandidateStatus.IMMERSING },
+            { candidateId: contractId, status: MatchedCandidateStatus.CONTRACT },
         ]);
+
+        const offer = await new OfferRepository().findById(offerId);
+        expect(offer?.matching?.candidates?.find((c) => c.id === contractId)?.status).toBe(
+            MatchedCandidateStatus.CONTRACT,
+        );
 
         const notifications = await new NotificationRepository().findForUser(rh.id);
         const interview = notifications.find((n) => n.type === 'company_interview_request');
         const favorite = notifications.find((n) => n.type === 'company_candidate_favorite');
+        const contract = notifications.find((n) => n.type === 'company_candidate_contract');
 
         expect(interview).toBeDefined();
         expect(interview?.category).toBe('candidate');
@@ -313,6 +330,12 @@ describe('MatchAccessService', () => {
         expect(favorite?.level).toBe('success');
         expect(favorite?.title).toBe("Coup de cœur de l'entreprise");
         expect(favorite?.message).toContain(`Candidat Coup de coeur ${suffix}`);
+
+        expect(contract).toBeDefined();
+        expect(contract?.category).toBe('candidate');
+        expect(contract?.level).toBe('success');
+        expect(contract?.title).toBe("Contrat proposé par l'entreprise");
+        expect(contract?.message).toContain(`Candidat Contrat ${suffix}`);
     });
 
     it('does not notify RHs when the company refuses a candidate', async () => {

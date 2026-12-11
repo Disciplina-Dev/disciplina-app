@@ -25,8 +25,9 @@ function Centered({ children }: { children: React.ReactNode }) {
 }
 
 const ANSWER_BADGE: Record<ProposedAnswer, { label: string; className: string }> = {
-  FAVORITE: { label: 'Coup de cœur', className: 'bg-purple text-white' },
-  ACCEPTED: { label: 'Accepté', className: 'bg-success text-white' },
+  INTERVIEW: { label: 'Entretien proposé', className: 'bg-success text-white' },
+  IMMERSION: { label: 'Immersion proposée', className: 'bg-purple text-white' },
+  CONTRACT: { label: 'Contrat proposé', className: 'bg-blue text-white' },
   REFUSED: { label: 'Refusé', className: 'bg-danger text-white' },
 }
 
@@ -77,8 +78,9 @@ export default function MatchComparator() {
   const setAnswer = (candidateId: string, answer: ProposedAnswer) => {
     setAnswers((prev) => {
       const next = { ...prev }
-      if (answer === 'FAVORITE') {
-        for (const key of Object.keys(next)) if (next[key] === 'FAVORITE') delete next[key]
+      // Une seule immersion possible par session (règle côté back).
+      if (answer === 'IMMERSION') {
+        for (const key of Object.keys(next)) if (next[key] === 'IMMERSION') delete next[key]
       }
       next[candidateId] = answer
       return next
@@ -93,7 +95,7 @@ export default function MatchComparator() {
     const cleanLocation = location.trim() || undefined
     const payload: SubmitAnswerPayload[] = candidates.map((candidate) => {
       const answer = answers[candidate.id]
-      const withSlots = answer === 'ACCEPTED' || answer === 'FAVORITE'
+      const withSlots = answer === 'INTERVIEW' || answer === 'IMMERSION'
       const comment = answer === 'REFUSED' ? comments[candidate.id]?.trim() || undefined : undefined
       return {
         candidateId: candidate.id,
@@ -186,7 +188,7 @@ export default function MatchComparator() {
 
   const answeredCount = candidates.filter((c) => answers[c.id]).length
   const allAnswered = candidates.every((c) => answers[c.id])
-  const hasSelection = candidates.some((c) => answers[c.id] === 'ACCEPTED' || answers[c.id] === 'FAVORITE')
+  const hasSelection = candidates.some((c) => answers[c.id] === 'INTERVIEW' || answers[c.id] === 'IMMERSION')
 
   const submitBlock = (
     <>

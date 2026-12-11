@@ -1,14 +1,15 @@
 import { apiFetch } from '@/api/httpClient'
 
 // Choix UI de l'entreprise sur un candidat.
-export type ProposedAnswer = 'REFUSED' | 'ACCEPTED' | 'FAVORITE';
-// Statut de matching envoyé au backend (Accepter → entretien, Coup de cœur → immersion).
-export type CompanyDecision = 'REFUSED' | 'INTERVIEW' | 'IMMERSING';
+export type ProposedAnswer = 'REFUSED' | 'INTERVIEW' | 'IMMERSION' | 'CONTRACT';
+// Statut de matching envoyé au backend (l'immersion reste portée par `IMMERSING`).
+export type CompanyDecision = 'REFUSED' | 'INTERVIEW' | 'IMMERSING' | 'CONTRACT';
 
 export const PROPOSED_ANSWER_TO_STATUS: Record<ProposedAnswer, CompanyDecision> = {
   REFUSED: 'REFUSED',
-  ACCEPTED: 'INTERVIEW',
-  FAVORITE: 'IMMERSING',
+  INTERVIEW: 'INTERVIEW',
+  IMMERSION: 'IMMERSING',
+  CONTRACT: 'CONTRACT',
 };
 
 export interface ProposedCandidateView {
