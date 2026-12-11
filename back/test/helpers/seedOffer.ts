@@ -3,6 +3,7 @@ import { getModels } from '../../src/db/mongo/tenant';
 import { Offer } from '../../src/types/offer.types';
 import { TitleProfessionalType } from '../../src/types/candidate.types';
 import { OfferStatus, Localisation, Sector, MatchingCandidate } from '../../src/types/matching.types';
+import type { CompanyRegion } from '../../src/types/needsAnalysisNoSql.types';
 
 // Seed d'une offre de matching dans la collection `offers`. Remplace l'ancien
 // JobRepository.create des tests. Accepte l'ancienne forme plate d'un « job » et
@@ -10,6 +11,8 @@ import { OfferStatus, Localisation, Sector, MatchingCandidate } from '../../src/
 export interface SeedOfferInput {
     _id?: string;
     company_name?: string;
+    /** Secteur/région de l'AB (company_infos.sector), zone de repli de l'offre. */
+    company_sector?: CompanyRegion;
     age_range?: string;
     desired_tp?: string | null;
     desired_sex?: string | null;
@@ -41,9 +44,14 @@ export async function seedOffer(input: SeedOfferInput = {}): Promise<{ _id: stri
     const offer: Offer = {
         _id: offerId,
         needs_analysis_id: `ab-${offerId}`,
-        company_infos: input.company_name ? { name: input.company_name, activities: input.activities } : undefined,
+        company_infos:
+            input.company_name || input.company_sector
+                ? { name: input.company_name, sector: input.company_sector, activities: input.activities }
+                : undefined,
         localisation: input.localisation ?? [],
-        desired_tp: input.desired_tp ? [{ tp_type: input.desired_tp as TitleProfessionalType, missions: [], description_missions: [] }] : [],
+        desired_tp: input.desired_tp
+            ? [{ tp_type: input.desired_tp as TitleProfessionalType, missions: [], description_missions: [] }]
+            : [],
         criteria: {
             age_min: min,
             age_max: max,

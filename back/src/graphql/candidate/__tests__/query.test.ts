@@ -3,10 +3,13 @@ import { mintAuthCookies } from '../../../../test/helpers/auth';
 import { truncateMysql } from '../../../../test/helpers/db';
 import { CandidateRepository } from '../../../repositories/mongo/CandidateRepository';
 import { seedOffer } from '../../../../test/helpers/seedOffer';
+import type { SeedOfferInput } from '../../../../test/helpers/seedOffer';
 import { env } from '../../../config/env';
 import { CandidateStatus, TitleProfessionalType, TrainingSite } from '../../../types/candidate.types';
 import { OfferStatus, DesiredSex, Localisation, Sector, MatchedCandidateStatus } from '../../../types/matching.types';
+import { CompanyRegion } from '../../../types/needsAnalysisNoSql.types';
 import { CandidateService } from '../../../services/CandidateService';
+import { getModels } from '../../../db/mongo/tenant';
 import pool from '../../../db/mysql/connection';
 
 const ENDPOINT = `http://localhost:${env.API_PORT}/api/graphql/candidates`;
@@ -455,6 +458,65 @@ describe('candidateStats sector scoping', () => {
 });
 
 describe('matchCandidate', () => {
+    /** Ids des « offres correspondantes » renvoyées par la fiche candidat. */
+    async function matchedOfferIds(candidateId: string): Promise<string[]> {
+        const auth = mintAuthCookies({ id: 1, email: 'admin@test.local', role: 'RH', permission: 'ADMIN' });
+        const res = await fetch(ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: auth.cookieHeader, 'x-csrf-token': auth.csrfHeader },
+            body: JSON.stringify({
+                query: `query($id: String!) { matchCandidate(id: $id) { matchedOffers { id } } }`,
+                variables: { id: candidateId },
+            }),
+        });
+        const json = await res.json();
+        expect(res.status).toBe(200);
+        expect(json.errors).toBeUndefined();
+        return (json.data.matchCandidate.matchedOffers ?? []).map((o: { id: string }) => o.id);
+    }
+
+    /** Identité minimale d'un candidat de test. */
+    function identityOf(id: string, overrides: Record<string, unknown> = {}) {
+        return {
+            full_name: `Match ${id}`,
+            email: `${id}@test.local`,
+            phone: '0600000000',
+            age: 28,
+            driving_license_b: true,
+            sex: DesiredSex.MIXTE,
+            ...overrides,
+        };
+    }
+
+    /** Candidat minimal compatible avec les offres de ces tests (sauf mention contraire). */
+    function candidateInput(id: string, overrides: Record<string, unknown> = {}) {
+        return {
+            _id: id,
+            candidate_id: id,
+            tp_types: [TitleProfessionalType.NTC],
+            status: CandidateStatus.SEEKING,
+            identity: identityOf(id),
+            desired_sectors: [Sector.STATION],
+            job_info: { geographic_mobility: [Localisation.SAINT_BENOIT] },
+            ...overrides,
+        } as Parameters<CandidateRepository['create']>[0];
+    }
+
+    function compatibleOffer(id: string, overrides: Record<string, unknown> = {}): SeedOfferInput {
+        return {
+            _id: id,
+            company_name: `Corp ${id}`,
+            desired_tp: TitleProfessionalType.NTC,
+            driving_license_b: true,
+            desired_sex: DesiredSex.MIXTE,
+            age_range: '20-40',
+            localisation: [Localisation.SAINT_BENOIT],
+            activities: [Sector.STATION],
+            status: OfferStatus.NOT_MATCHED,
+            ...overrides,
+        } as SeedOfferInput;
+    }
+
     it('returns matched jobs for a compatible candidate', async () => {
         const auth = mintAuthCookies({ id: 1, email: 'admin@test.local', role: 'RH', permission: 'ADMIN' });
         const suffix = `mc-${Date.now()}`;
@@ -678,6 +740,149 @@ describe('matchCandidate', () => {
         expect(json.errors).toBeUndefined();
         const matchedIds = (json.data.matchCandidate.matchedOffers ?? []).map((o: { id: string }) => o.id);
         expect(matchedIds).not.toContain(offerId);
+    });
+
+    it('keeps a rupture (CANCELLED) candidate eligible for offers', async () => {
+        const suffix = `mc-rupture-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(candidateInput(candidateId, { status: CandidateStatus.CANCELLED }));
+        await seedOffer(compatibleOffer(`job-${suffix}`));
+
+        // Même périmètre que la page Matching : une rupture doit rester rematchée.
+        await expect(matchedOfferIds(candidateId)).resolves.toContain(`job-${suffix}`);
+    });
+
+    it('applies the age maximum even when no minimum is set', async () => {
+        const suffix = `mc-agemax-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(
+            candidateInput(candidateId, { identity: identityOf(candidateId, { age: 30 }) }),
+        );
+        const tooYoung = `job-too-young-${suffix}`;
+        const compatible = `job-age-ok-${suffix}`;
+        await seedOffer(compatibleOffer(tooYoung, { criteria: { age_min: null, age_max: 25 } }));
+        await seedOffer(compatibleOffer(compatible, { criteria: { age_min: null, age_max: 35 } }));
+
+        const ids = await matchedOfferIds(candidateId);
+        expect(ids).not.toContain(tooYoung);
+        expect(ids).toContain(compatible);
+    });
+
+    it('applies the age minimum even when no maximum is set', async () => {
+        const suffix = `mc-agemin-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(
+            candidateInput(candidateId, { identity: identityOf(candidateId, { age: 20 }) }),
+        );
+        const tooOld = `job-too-old-${suffix}`;
+        const compatible = `job-age-ok-${suffix}`;
+        await seedOffer(compatibleOffer(tooOld, { criteria: { age_min: 25, age_max: null } }));
+        await seedOffer(compatibleOffer(compatible, { criteria: { age_min: 18, age_max: null } }));
+
+        const ids = await matchedOfferIds(candidateId);
+        expect(ids).not.toContain(tooOld);
+        expect(ids).toContain(compatible);
+    });
+
+    it('excludes an offer requiring a licence or a vehicle the candidate does not have', async () => {
+        const suffix = `mc-licence-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(
+            candidateInput(candidateId, {
+                identity: identityOf(candidateId, { driving_license_b: false, has_vehicle: false }),
+            }),
+        );
+        const needsLicence = `job-licence-${suffix}`;
+        const needsVehicle = `job-vehicle-${suffix}`;
+        const compatible = `job-no-requirement-${suffix}`;
+        await seedOffer(compatibleOffer(needsLicence, { criteria: { driving_license: true } }));
+        await seedOffer(compatibleOffer(needsVehicle, { criteria: { driving_license: false, has_vehicle: true } }));
+        await seedOffer(compatibleOffer(compatible, { criteria: { driving_license: false, has_vehicle: false } }));
+
+        const ids = await matchedOfferIds(candidateId);
+        expect(ids).not.toContain(needsLicence);
+        expect(ids).not.toContain(needsVehicle);
+        expect(ids).toContain(compatible);
+    });
+
+    it('ignores an offer whose only activity sector is « Aucun »', async () => {
+        const suffix = `mc-none-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(candidateInput(candidateId));
+        const offerId = `job-none-${suffix}`;
+        await seedOffer(compatibleOffer(offerId, { activities: [Sector.NONE] }));
+
+        // « Aucun » = secteur non renseigné : le critère secteur doit être neutre.
+        await expect(matchedOfferIds(candidateId)).resolves.toContain(offerId);
+    });
+
+    it('only proposes offers located in the candidate zone', async () => {
+        const suffix = `mc-geo-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        await new CandidateRepository().create(candidateInput(candidateId));
+        const otherZone = `job-sud-${suffix}`;
+        const sameZone = `job-nord-${suffix}`;
+        await seedOffer(compatibleOffer(otherZone, { localisation: [Localisation.SAINT_PIERRE] }));
+        await seedOffer(compatibleOffer(sameZone, { localisation: [Localisation.SAINTE_MARIE] }));
+
+        const ids = await matchedOfferIds(candidateId);
+        expect(ids).not.toContain(otherZone);
+        expect(ids).toContain(sameZone);
+    });
+
+    it('does not fall back to the AB region when the offer carries its own communes', async () => {
+        const suffix = `mc-geo-fallback-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        // Candidat du Nord.
+        await new CandidateRepository().create(
+            candidateInput(candidateId, { job_info: { geographic_mobility: [Localisation.SAINT_DENIS] } }),
+        );
+        // Même AB « NORD » (repli de secteur) mais offre située dans le Sud :
+        // ce sont les communes de l'offre qui font foi.
+        const otherZone = `job-sud-fallback-${suffix}`;
+        const sameZone = `job-nord-fallback-${suffix}`;
+        await seedOffer(
+            compatibleOffer(otherZone, {
+                company_sector: CompanyRegion.NORD,
+                localisation: [Localisation.SAINT_PIERRE],
+            }),
+        );
+        await seedOffer(
+            compatibleOffer(sameZone, {
+                company_sector: CompanyRegion.NORD,
+                localisation: [Localisation.SAINTE_MARIE],
+            }),
+        );
+
+        const ids = await matchedOfferIds(candidateId);
+        expect(ids).not.toContain(otherZone);
+        expect(ids).toContain(sameZone);
+    });
+
+    it('matches a legacy candidate that only carries the old scalar tp_type', async () => {
+        const suffix = `mc-legacy-${Date.now()}`;
+        const candidateId = `cand-${suffix}`;
+        // Document hérité (schéma actuel = tp_types) inséré tel quel en base.
+        await getModels().Candidate.collection.insertOne({
+            _id: candidateId,
+            candidate_id: candidateId,
+            tp_type: 'SA',
+            status: CandidateStatus.SEEKING,
+            identity: {
+                full_name: `Legacy ${suffix}`,
+                email: `${candidateId}@test.local`,
+                phone: '0600000000',
+                age: 28,
+                driving_license_b: true,
+            },
+            desired_sectors: [Sector.STATION],
+            job_info: { geographic_mobility: [Localisation.SAINT_BENOIT] },
+        } as never);
+        const offerId = `job-legacy-${suffix}`;
+        // « SA » est l'ancien code de CADGA : l'offre CADGA doit correspondre.
+        await seedOffer(compatibleOffer(offerId, { desired_tp: TitleProfessionalType.CADGA }));
+
+        await expect(matchedOfferIds(candidateId)).resolves.toContain(offerId);
     });
 
     it('errors when candidate is not found', async () => {

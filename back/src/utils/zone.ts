@@ -44,14 +44,20 @@ export function zonesFromTrainingSites(sites: (string | undefined)[] | undefined
     return set;
 }
 
-/** Zones portées par une offre : secteur entreprise + communes de localisation. */
-export function offerZones(offer: { company_infos?: { sector?: CompanyRegion | null }; localisation?: Localisation[] }): Set<Zone> {
-    const set = new Set<Zone>();
-    if (offer.company_infos?.sector) {
+/** Zones portées par une offre : communes de localisation, sinon secteur entreprise. */
+export function offerZones(offer: {
+    company_infos?: { sector?: CompanyRegion | null };
+    localisation?: Localisation[];
+}): Set<Zone> {
+    const set = zonesFromCommunes(offer.localisation);
+    // `company_infos.sector` est le secteur de l'AB entière, déduit de sa seule
+    // première position (avec repli « NORD » à défaut de commune). Dès que
+    // l'offre porte ses propres communes, elles seules font foi : sinon une
+    // offre Sud d'une AB multi-zones était proposée aux candidats du Nord.
+    if (set.size === 0 && offer.company_infos?.sector) {
         // CompanyRegion partage ses valeurs avec Zone (Réunion + Annemasse).
         set.add(offer.company_infos.sector as unknown as Zone);
     }
-    for (const z of zonesFromCommunes(offer.localisation)) set.add(z);
     return set;
 }
 
@@ -62,9 +68,7 @@ export function candidateZones(candidate: {
     job_info?: { geographic_mobility?: string[] | null } | null;
 }): Set<Zone> {
     const set = new Set<Zone>();
-    for (const z of zonesFromTrainingSites(
-        [candidate.training_site ?? undefined, ...(candidate.training_sites ?? [])],
-    ))
+    for (const z of zonesFromTrainingSites([candidate.training_site ?? undefined, ...(candidate.training_sites ?? [])]))
         set.add(z);
     for (const z of zonesFromCommunes(candidate.job_info?.geographic_mobility ?? undefined)) set.add(z);
     return set;
