@@ -1,9 +1,11 @@
-import { IconCheck, IconClose, IconFavorite } from '@/components/ui/icons'
+import { IconCalendar, IconClose, IconSignature, IconTraining } from '@/components/ui/icons'
+import type { IconComponent } from '@/components/ui/icons'
 import type { ProposedAnswer } from '@/api/match'
 
-const OPTIONS: { value: ProposedAnswer; label: string; icon: typeof IconFavorite; activeClass: string }[] = [
-  { value: 'FAVORITE', label: 'Coup de cœur', icon: IconFavorite, activeClass: 'border-purple bg-purple text-white' },
-  { value: 'ACCEPTED', label: 'Accepter', icon: IconCheck, activeClass: 'border-success bg-success text-white' },
+const OPTIONS: { value: ProposedAnswer; label: string; icon: IconComponent; activeClass: string }[] = [
+  { value: 'INTERVIEW', label: 'Proposer un entretien', icon: IconCalendar, activeClass: 'border-success bg-success text-white' },
+  { value: 'IMMERSION', label: 'Proposer une immersion', icon: IconTraining, activeClass: 'border-purple bg-purple text-white' },
+  { value: 'CONTRACT', label: 'Proposer un contrat', icon: IconSignature, activeClass: 'border-blue bg-blue text-white' },
   { value: 'REFUSED', label: 'Refuser', icon: IconClose, activeClass: 'border-danger bg-danger text-white' },
 ]
 

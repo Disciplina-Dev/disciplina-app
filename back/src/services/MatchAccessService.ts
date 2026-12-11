@@ -15,16 +15,18 @@ import { NotificationService } from './NotificationService';
 import { UserRepository } from '../repositories/mysql/UserRepository';
 import { ConsentType, hasConsent } from './consentGuard';
 import { buildMatchingLink } from '../utils/matchingLink';
+import { NotificationLevel } from '../types/notification.types';
 
 /** Session déjà complétée : toute action de soumission est refusée. */
 export class SessionAlreadyCompletedError extends Error {}
 
 // Réponses possibles de l'entreprise sur le lien externe : refuser, garder pour
-// entretien, ou coup de cœur (fast-track immersion).
+// entretien, proposer une immersion, ou proposer directement un contrat.
 const COMPANY_ANSWER_STATUSES = [
     MatchedCandidateStatus.REFUSED,
     MatchedCandidateStatus.INTERVIEW,
     MatchedCandidateStatus.IMMERSING,
+    MatchedCandidateStatus.CONTRACT,
 ];
 
 export interface CreateSessionInput {
@@ -71,13 +73,13 @@ function buildProposedCandidates(offer: Offer, inputs: CreateSessionInput['candi
 
 function validateAnswers(answers: AnswerInput[], proposedIds: Set<string>): void {
     const allowed = new Set<MatchedCandidateStatus>(COMPANY_ANSWER_STATUSES);
-    let favorites = 0;
+    let immersions = 0;
     for (const answer of answers) {
         if (!proposedIds.has(answer.candidateId)) throw new Error('Unknown candidate in answers');
         if (!allowed.has(answer.status)) throw new Error('Invalid answer status');
-        if (answer.status === MatchedCandidateStatus.IMMERSING) favorites++;
+        if (answer.status === MatchedCandidateStatus.IMMERSING) immersions++;
     }
-    if (favorites > 1) throw new Error('Only one FAVORITE allowed');
+    if (immersions > 1) throw new Error('Only one IMMERSING allowed');
 }
 
 export class MatchAccessService {
@@ -272,7 +274,8 @@ export class MatchAccessService {
             }
             if (
                 answer.status === MatchedCandidateStatus.INTERVIEW ||
-                answer.status === MatchedCandidateStatus.IMMERSING
+                answer.status === MatchedCandidateStatus.IMMERSING ||
+                answer.status === MatchedCandidateStatus.CONTRACT
             ) {
                 await this.notifyRhCandidateKept(
                     row.reference_key,
@@ -282,7 +285,7 @@ export class MatchAccessService {
                     candidate?.full_name,
                     offer.needs_analysis_id,
                 );
-                if (slotsAnswer?.interviewSlots?.length) {
+                if (slotsAnswer?.interviewSlots?.length && answer.status !== MatchedCandidateStatus.CONTRACT) {
                     await this.triggerInterviewAccess(
                         row.reference_key,
                         answer.candidateId,
@@ -297,8 +300,9 @@ export class MatchAccessService {
     }
 
     // L'entreprise a fini son matching pour ce candidat : To-Do RH pour organiser
-    // l'entretien / l'immersion puis en partager la conclusion, et notification
-    // in-app pour que toute l'équipe RH voie la réponse sans attendre la To-Do.
+    // l'entretien / l'immersion / le contrat puis en partager la conclusion, et
+    // notification in-app pour que toute l'équipe RH voie la réponse sans
+    // attendre la To-Do.
     private async notifyRhCandidateKept(
         offerId: string,
         candidateId: string,
@@ -310,28 +314,59 @@ export class MatchAccessService {
         const rhUsers = (await this.userRepository.findByRoleIds([2])) ?? [];
         const company = companyName ?? "l'entreprise";
         const name = candidateName ?? 'Un candidat';
-        const favorite = status === MatchedCandidateStatus.IMMERSING;
         const link = buildMatchingLink(offerId, needsAnalysisId);
+        const notification = this.buildKeptNotification(status, company, name);
+        const todoLabel =
+            status === MatchedCandidateStatus.CONTRACT
+                ? `Finaliser le contrat du candidat retenu par ${company}`
+                : status === MatchedCandidateStatus.IMMERSING
+                    ? `Organiser l'immersion du candidat retenu par ${company}`
+                    : `Organiser l'entretien du candidat retenu par ${company}`;
         await Promise.all(
             rhUsers.map(async (user) => {
                 await this.todoService.createSystemTodo(
                     user.id,
-                    `Organiser l'entretien du candidat retenu par ${company}`,
+                    todoLabel,
                     `interview:${offerId}:${candidateId}`,
                 );
                 await this.notificationService.create({
                     userId: user.id,
-                    type: favorite ? 'company_candidate_favorite' : 'company_interview_request',
                     category: 'candidate',
-                    level: favorite ? 'success' : 'info',
-                    title: favorite ? "Coup de cœur de l'entreprise" : "Entretien demandé par l'entreprise",
-                    message: favorite
-                        ? `${company} a eu un coup de cœur pour ${name} (immersion proposée).`
-                        : `${company} souhaite un entretien avec ${name}.`,
                     link,
+                    ...notification,
                 });
             }),
         );
+    }
+
+    private buildKeptNotification(
+        status: MatchedCandidateStatus,
+        company: string,
+        name: string,
+    ): { type: string; level: NotificationLevel; title: string; message: string } {
+        switch (status) {
+            case MatchedCandidateStatus.IMMERSING:
+                return {
+                    type: 'company_candidate_favorite',
+                    level: 'success',
+                    title: "Coup de cœur de l'entreprise",
+                    message: `${company} a eu un coup de cœur pour ${name} (immersion proposée).`,
+                };
+            case MatchedCandidateStatus.CONTRACT:
+                return {
+                    type: 'company_candidate_contract',
+                    level: 'success',
+                    title: "Contrat proposé par l'entreprise",
+                    message: `${company} propose un contrat à ${name}.`,
+                };
+            default:
+                return {
+                    type: 'company_interview_request',
+                    level: 'info',
+                    title: "Entretien demandé par l'entreprise",
+                    message: `${company} souhaite un entretien avec ${name}.`,
+                };
+        }
     }
 
     private async triggerInterviewAccess(
@@ -370,7 +405,9 @@ export class MatchAccessService {
             case MatchedCandidateStatus.REFUSED:
                 return "L'entreprise a refusé le candidat";
             case MatchedCandidateStatus.IMMERSING:
-                return "Le candidat est le coup de cœur de l'entreprise";
+                return "L'entreprise propose une immersion au candidat";
+            case MatchedCandidateStatus.CONTRACT:
+                return "L'entreprise propose un contrat au candidat";
             default:
                 return "L'entreprise garde le candidat pour un entretien";
         }
@@ -381,7 +418,9 @@ export class MatchAccessService {
             case MatchedCandidateStatus.REFUSED:
                 return 'candidat refusé';
             case MatchedCandidateStatus.IMMERSING:
-                return 'coup de cœur (immersion proposée)';
+                return 'immersion proposée';
+            case MatchedCandidateStatus.CONTRACT:
+                return 'contrat proposé';
             default:
                 return 'candidat retenu pour un entretien';
         }
