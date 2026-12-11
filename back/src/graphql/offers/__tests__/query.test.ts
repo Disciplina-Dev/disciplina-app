@@ -317,6 +317,95 @@ describe('GraphQL job queries', () => {
         expect(json.data.matchOffer.suggestedCandidates.some((c: { id: string }) => c.id === candidateId)).toBe(false);
     });
 
+    it('applies a maximum age even when no minimum is set', async () => {
+        const auth = mintAuthCookies({ id: 1, email: 'admin@test.local', role: 'RH', permission: 'ADMIN' });
+        const suffix = Date.now();
+        const candidateRepo = new CandidateRepository();
+
+        const seedCandidate = (label: string, age: number) =>
+            candidateRepo.create({
+                _id: `cand-age-${label}-${suffix}`,
+                candidate_id: `cand-age-${label}-${suffix}`,
+                tp_types: [TitleProfessionalType.AD],
+                status: CandidateStatus.SEEKING,
+                identity: {
+                    full_name: `${label} ${suffix}`,
+                    email: `${label}-${suffix}@test.local`,
+                    phone: '0600000000',
+                    age,
+                },
+            });
+        await seedCandidate('too-old', 30);
+        await seedCandidate('young', 22);
+
+        const offerId = `job-age-max-${suffix}`;
+        await seedOffer({
+            _id: offerId,
+            desired_tp: 'AD',
+            status: OfferStatus.NOT_MATCHED,
+            // Borne haute seule : elle doit suffire à filtrer.
+            criteria: { age_min: null, age_max: 25 },
+        });
+
+        const res = await fetch(ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: auth.cookieHeader, 'x-csrf-token': auth.csrfHeader },
+            body: JSON.stringify({
+                query: `query($id: String!) { matchOffer(id: $id) { suggestedCandidates { fullName } } }`,
+                variables: { id: offerId },
+            }),
+        });
+        const json = await res.json();
+        expect(res.status).toBe(200);
+        expect(json.errors).toBeUndefined();
+        const names = (json.data.matchOffer.suggestedCandidates as { fullName: string }[]).map((c) => c.fullName);
+        expect(names).not.toContain(`too-old ${suffix}`);
+        expect(names).toContain(`young ${suffix}`);
+    });
+
+    it('treats an « Aucun » activity sector as unspecified instead of matching nobody', async () => {
+        const auth = mintAuthCookies({ id: 1, email: 'admin@test.local', role: 'RH', permission: 'ADMIN' });
+        const suffix = Date.now();
+        const candidateRepo = new CandidateRepository();
+
+        const candidateId = `cand-none-${suffix}`;
+        await candidateRepo.create({
+            _id: candidateId,
+            candidate_id: candidateId,
+            tp_types: [TitleProfessionalType.AD],
+            status: CandidateStatus.SEEKING,
+            identity: {
+                full_name: `No Sector ${suffix}`,
+                email: `none-${suffix}@test.local`,
+                phone: '0600000000',
+                age: 26,
+            },
+            desired_sectors: ['RESTAURATION'],
+        });
+
+        const offerId = `job-none-${suffix}`;
+        await seedOffer({
+            _id: offerId,
+            company_name: `None Corp ${suffix}`,
+            desired_tp: 'AD',
+            status: OfferStatus.NOT_MATCHED,
+            activities: [Sector.NONE],
+        });
+
+        const res = await fetch(ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: auth.cookieHeader, 'x-csrf-token': auth.csrfHeader },
+            body: JSON.stringify({
+                query: `query($id: String!) { matchOffer(id: $id) { suggestedCandidates { id } } }`,
+                variables: { id: offerId },
+            }),
+        });
+        const json = await res.json();
+        expect(res.status).toBe(200);
+        expect(json.errors).toBeUndefined();
+        expect(json.data.matchOffer.suggestedCandidates.some((c: { id: string }) => c.id === candidateId)).toBe(true);
+    });
+
     it('relaxes the activity-sector matching criterion when only custom sectors are set', async () => {
         const auth = mintAuthCookies({ id: 1, email: 'admin@test.local', role: 'RH', permission: 'ADMIN' });
         const suffix = Date.now();

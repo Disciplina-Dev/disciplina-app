@@ -86,7 +86,11 @@ export interface ActivitySectorFilter {
 export function activitySectorFilter(values?: readonly string[] | null): ActivitySectorFilter {
     const keys = new Set<Sector>();
     for (const value of values ?? []) {
-        for (const key of canonicalActivitySectors(value)) keys.add(key);
+        for (const key of canonicalActivitySectors(value)) {
+            // « Aucun » ne désigne aucun secteur : c'est un champ non renseigné, pas
+            // un secteur à rapprocher (sinon l'offre ne matcherait aucun candidat).
+            if (key !== Sector.NONE) keys.add(key);
+        }
     }
 
     const mongoValues = new Set<string>();
@@ -106,10 +110,13 @@ export function candidateWantsOfferSector(
     desiredSectors: readonly string[] | null | undefined,
     offerSectorKeys: readonly Sector[],
 ): boolean {
-    if (offerSectorKeys.length === 0) return true;
+    const offerKeys = offerSectorKeys.filter((key) => key !== Sector.NONE);
+    if (offerKeys.length === 0) return true;
     const wanted = new Set<Sector>();
     for (const value of desiredSectors ?? []) {
-        for (const key of canonicalActivitySectors(value)) wanted.add(key);
+        for (const key of canonicalActivitySectors(value)) {
+            if (key !== Sector.NONE) wanted.add(key);
+        }
     }
-    return offerSectorKeys.some((key) => wanted.has(key));
+    return offerKeys.some((key) => wanted.has(key));
 }

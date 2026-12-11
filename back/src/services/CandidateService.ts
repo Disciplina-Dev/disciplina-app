@@ -40,6 +40,13 @@ import { ConsentType } from './consentGuard';
 /** Sous-ensemble de GoogleDriveService nécessaire à l'effacement. */
 export type DriveEraser = Pick<GoogleDriveService, 'deleteFile'>;
 
+/**
+ * Statuts pour lesquels un candidat reste rematchable côté « Offres
+ * correspondantes » : miroir exact du filtre de `OfferService.find`, où une
+ * rupture (CANCELLED) doit justement être reproposée.
+ */
+const MATCHABLE_CANDIDATE_STATUSES: CandidateStatus[] = [CandidateStatus.SEEKING, CandidateStatus.CANCELLED];
+
 function isDriveNotFound(error: unknown): boolean {
     const e = error as { code?: number | string; status?: number; response?: { status?: number } };
     return e?.code === 404 || e?.code === '404' || e?.status === 404 || e?.response?.status === 404;
@@ -508,7 +515,7 @@ export class CandidateService {
             if (filizFolderIds.length > 0) {
                 logger.warn(
                     { candidateId: id, filizFolderIds: [...new Set(filizFolderIds)] },
-                    '[Erasure] suppression manuelle Filiz requise (pas d\'API de suppression)',
+                    "[Erasure] suppression manuelle Filiz requise (pas d'API de suppression)",
                 );
             }
 
@@ -529,7 +536,7 @@ export class CandidateService {
             );
             return deleted;
         } catch (error) {
-            logger.error({ err: error, candidateId: id }, '[Erasure] échec de l\'effacement du candidat');
+            logger.error({ err: error, candidateId: id }, "[Erasure] échec de l'effacement du candidat");
             throw error;
         }
     }
@@ -564,7 +571,10 @@ export class CandidateService {
     async matchOffers(id: string): Promise<Offer[]> {
         const candidate = await this.repository.findById(id);
         if (!candidate) return [];
-        if (candidate.status !== CandidateStatus.SEEKING) return [];
+        // Mêmes statuts que le matching "offre -> candidats" (OfferService.find) :
+        // un candidat en rupture (CANCELLED) doit rester rematchable, sinon sa
+        // fiche affiche « aucune offre » alors que la page Matching le propose.
+        if (!MATCHABLE_CANDIDATE_STATUSES.includes(candidate.status)) return [];
 
         const [allOffers, assignedOffers, inactiveIds] = await Promise.all([
             this.offerRepository.listMatchingOffers(),
@@ -593,16 +603,30 @@ export class CandidateService {
     }
 
     private offerMatchesCandidate(offer: Offer, candidate: Candidate): boolean {
+        const identity = candidate.identity;
         const offerTps = offerTpCodes(offer);
         // Les fiches legacy portent encore « SA » : normaliser avant comparaison.
-        const candidateTps = (candidate.tp_types ?? []).map(normalizeTpCode);
+        // Certaines fiches n'ont que l'ancien champ scalaire `tp_type` (nettoyage
+        // des documents hérités encore en cours) : sans ce repli, un candidat
+        // proposé par la page Matching n'avait aucune offre correspondante.
+        const legacyTpType = (candidate as unknown as { tp_type?: string | null }).tp_type;
+        const candidateTps = (candidate.tp_types?.length ? candidate.tp_types : legacyTpType ? [legacyTpType] : []).map(
+            normalizeTpCode,
+        );
         if (offerTps.length && !offerTps.some((tp) => candidateTps.includes(tp))) return false;
-        if (offer.criteria?.driving_license && !candidate.identity.driving_license_b) return false;
-        if (offer.criteria?.has_vehicle && !candidate.identity.has_vehicle) return false;
+        if (offer.criteria?.driving_license && !identity?.driving_license_b) return false;
+        if (offer.criteria?.has_vehicle && !identity?.has_vehicle) return false;
 
-        const candidateAge = computeAge(candidate.identity.date_of_birth) ?? candidate.identity.age;
-        if (offer.criteria?.age_min != null && offer.criteria?.age_max != null && candidateAge != null) {
-            if (candidateAge < offer.criteria.age_min || candidateAge > offer.criteria.age_max) return false;
+        // Âge : chaque borne s'applique seule (le formulaire AB permet de ne saisir
+        // que l'âge minimum ou maximum). Une offre avec tranche d'âge exclut les
+        // fiches dont l'âge est inconnu, comme le filtre Mongo du matching RH.
+        const ageMin = offer.criteria?.age_min ?? null;
+        const ageMax = offer.criteria?.age_max ?? null;
+        if (ageMin != null || ageMax != null) {
+            const candidateAge = computeAge(identity?.date_of_birth) ?? identity?.age;
+            if (candidateAge == null) return false;
+            if (ageMin != null && candidateAge < ageMin) return false;
+            if (ageMax != null && candidateAge > ageMax) return false;
         }
 
         // Le candidat ne voit proposées que les offres d'un secteur qu'il a

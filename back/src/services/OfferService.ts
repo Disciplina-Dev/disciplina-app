@@ -27,6 +27,7 @@ import { toScheduleSlotGql } from './mappers/needsAnalysis.mapper';
 import { buildMatchingLink } from '../utils/matchingLink';
 import { offerZones, communesForZones, ZONE_TO_TRAINING_SITE } from '../utils/zone';
 import { activitySectorFilter } from '../utils/activitySector';
+import { ageRangeCondition } from '../utils/age';
 import type { Zone } from './mappers/abToOffer';
 
 // Statuts d'un candidat déjà transmis à l'entreprise (vue « proposés »).
@@ -303,6 +304,8 @@ export class OfferService {
 
         const buildFilter = async (): Promise<Record<string, any>> => {
             const baseFilter: Record<string, any> = {};
+            // Clauses combinées par $and (l'âge et la géographie ont leur propre $or).
+            const andClauses: Record<string, any>[] = [];
             // Un candidat en rupture a justement besoin d'être rematché : il doit
             // pouvoir être suggéré au même titre qu'un candidat en recherche (#1010).
             baseFilter['status'] = { $in: [CandidateStatus.SEEKING, CandidateStatus.CANCELLED] };
@@ -312,9 +315,10 @@ export class OfferService {
             if (offer.criteria?.driving_license) baseFilter['identity.driving_license_b'] = true;
             if (offer.criteria?.has_vehicle) baseFilter['identity.has_vehicle'] = true;
 
-            if (offer.criteria?.age_min != null && offer.criteria?.age_max != null) {
-                baseFilter['identity.age'] = { $gte: offer.criteria.age_min, $lte: offer.criteria.age_max };
-            }
+            // Chaque borne d'âge s'applique seule (min ou max facultatif) et l'âge
+            // fait foi depuis la date de naissance, comme côté fiche candidat.
+            const ageCondition = ageRangeCondition(offer.criteria?.age_min, offer.criteria?.age_max);
+            if (ageCondition) andClauses.push(ageCondition);
 
             // Secteurs effectivement souhaités par le candidat (positif, pas une
             // simple absence d'exclusion). On interroge toutes les formes
@@ -334,7 +338,6 @@ export class OfferService {
             const allowedTrainingSites = [...offerZoneSet].map((z: Zone) => ZONE_TO_TRAINING_SITE[z]).filter(Boolean);
             const allowedZoneCommunes = communesForZones(offerZoneSet);
 
-            const geoClauses: Record<string, any>[] = [];
             if (offerZoneSet.size > 0 || offerCommunes.length > 0) {
                 const or: Record<string, any>[] = [];
                 if (offerCommunes.length) or.push({ 'job_info.geographic_mobility': { $in: offerCommunes } });
@@ -344,8 +347,8 @@ export class OfferService {
                 }
                 if (allowedZoneCommunes.length)
                     or.push({ 'job_info.geographic_mobility': { $in: allowedZoneCommunes } });
-                if (or.length === 1) geoClauses.push(or[0]);
-                else if (or.length > 1) geoClauses.push({ $or: or });
+                if (or.length === 1) andClauses.push(or[0]);
+                else if (or.length > 1) andClauses.push({ $or: or });
             }
 
             // Filtre utilisateur : si l'appelant a des secteurs (RH mono-secteur),
@@ -383,18 +386,18 @@ export class OfferService {
                         }
                         if (userZoneCommunes.length)
                             userOr.push({ 'job_info.geographic_mobility': { $in: userZoneCommunes } });
-                        if (userOr.length === 1) geoClauses.push(userOr[0]);
-                        else if (userOr.length > 1) geoClauses.push({ $or: userOr });
+                        if (userOr.length === 1) andClauses.push(userOr[0]);
+                        else if (userOr.length > 1) andClauses.push({ $or: userOr });
                     }
                 }
             }
 
-            if (!geoClauses.length) return baseFilter;
+            if (!andClauses.length) return baseFilter;
             // baseFilter peut déjà contenir un $or (TP) : on combine via $and pour ne pas écraser.
             if (Object.keys(baseFilter).length === 0) {
-                return geoClauses.length === 1 ? geoClauses[0] : { $and: geoClauses };
+                return andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
             }
-            return { $and: [baseFilter, ...geoClauses] };
+            return { $and: [baseFilter, ...andClauses] };
         };
 
         const candidates = await this.candidateRepository.findByfilter(await buildFilter());
