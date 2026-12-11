@@ -23,6 +23,11 @@ formateur du Peda.
 > conservées comme trace de l'arbitrage, la conception retenue est au **§3.1 bis** et le détail du
 > lot au **§11**.
 
+> **Mise à jour du 2026-12-11.** Les lots **1 bis** (planning et indisponibilités) et **1 ter**
+> (« Mes documents ») sont livrés — voir le §11, avec la page de configuration
+> `/peda/parametres/drive-formateurs`. Le navigateur de dossiers, le test de bout en bout et
+> l'alerte de reconnexion de L4, ainsi que le bloc documents de la fiche Peda (L6), restent ouverts.
+
 > **Verdict.** La demande est **réalisable sans refonte**, mais elle bute sur un point qui n'existe
 > pas encore : **le formateur n'a aucune identité applicative**. Aujourd'hui il ne possède qu'un
 > lien de capacité par séance, valable J+7 en écriture, et le motif « guest » du projet **expire au
@@ -130,8 +135,8 @@ connexion**.
 | 4 | Indisponibilités déclarées par le formateur | ✅ FAIT (lot 1 bis) | Collection `formateur_availability`, CRUD API + calendrier, déclaration et retrait depuis l'espace ; saisie pour le compte du Peda via l'API | Écran Peda de saisie sur la fiche (L6) |
 | 5 | Blocage de l'affectation sur un jour indisponible | ✅ FAIT (lot 1 bis) | `FormateurService.assertAvailable` appelé par `EmargementService.create`/`update` (409 `unavailable`), override Peda `force` journalisé `seance_forced`, sélecteur informé | — |
 | 6 | « Mes séances » filtrable (passées / à venir) | ⚠️ PARTIEL | Liste complète des séances de la fiche | Endpoint filtré/paginé, onglets, filtres date/session, lien émargement |
-| 7 | « Mes documents » sur Drive | ❌ ABSENT | `GoogleDriveService` complet, `multer` | Métadonnées, upload/download proxifiés, quotas, erreurs Drive |
-| 8 | Section Peda de liaison Drive | ❌ ABSENT | Motif « config en base » (`DriveFolderConfig`) | Choix du compte de stockage, navigation des dossiers, test, alerte de reconnexion |
+| 7 | « Mes documents » sur Drive | ✅ FAIT (lot 1 ter) | `FormateurDocumentService` + `formateur_documents`, dépôt / liste / téléchargement proxifié / suppression logique, quotas (200 documents, 500 Mo, 20 Mo par fichier), MIME déduit de l'extension, `formateur_drive_config` avec bascule de propriétaire | Bloc documents sur la fiche Peda (L6), purge des fichiers Drive, alerte Peda de reconnexion |
+| 8 | Section Peda de liaison Drive | ⚠️ PARTIEL (lot 1 ter) | Collection `formateur_drive_config` (`owner_user_ids` ordonnés, `root_folder_id`), `FormateurDriveConfigService` (`getConfig`/`saveConfig`/`resolveOwners`), routes staff `GET|PUT /api/peda/formateur-drive` (propriétaires ordonnés + état Google + comptes éligibles), page **`/peda/parametres/drive-formateurs`** (entrée « Dossiers Drive »), repli sur le premier compte Peda/AD/Gestion connecté | Navigateur de dossiers, test de bout en bout, alerte de reconnexion |
 | 9 | Lien avec la fiche formateur Peda | ✅ FAIT (socle) | Fiche + stats + journal | Ajout des indispos, documents, accès (le bloc « accès » est livré au lot 1), prochaine séance, boutons « envoyer/révoquer l'accès » |
 
 ---
@@ -287,7 +292,8 @@ Chaîne proposée :
 
 1. `POST /api/formateur/documents` (guest formateur, `multer` mémoire, 20 Mo, liste blanche MIME) ;
 2. résolution du compte de stockage (`formateur_drive_config.owner_user_id`) et de sa racine ;
-3. `findFolder` / `createFolder` pour `Formateurs/<Nom> (<email>)`, puis mise en cache de
+3. `findFolder` / `createFolder` pour `<Nom> (<email>)` **sous un dossier parent configuré**
+   (pas de dossier `Formateurs` par défaut, cf. lot 1 ter), puis mise en cache de
    `drive_folder_id` sur la fiche ;
 4. `uploadFile` avec des jetons **du compte Peda** ;
 5. métadonnées en base (`formateur_documents` : `name`, `mime_type`, `size`, `drive_file_id`,
@@ -323,8 +329,8 @@ Contenu minimal :
 - **état** : connecté / non connecté / erreur, avec bouton de reconnexion.
 
 L'emplacement logique est la navigation Peda (`/peda/parametres/drive-formateurs`), à côté des
-modèles de mail — la barre latérale Peda n'a aujourd'hui aucune entrée « Paramètres » :
-`PedaLayout.tsx:63-71`.
+modèles de mail. La barre latérale Peda n'a pas de section « Paramètres » : le lot 1 ter y a ajouté
+une entrée directe **« Dossiers Drive »** (`PedaLayout.tsx`).
 
 ### 3.9 Lien avec la fiche formateur Peda
 
@@ -552,8 +558,10 @@ Chemin critique : **L1 → L3** (l'indisponibilité n'a de sens qu'avec une iden
 > **Avancement.** **L1 est livré** sous une forme réduite (compte `users` au lieu de la signature
 > d'accès, cookies staff au lieu de cookies dédiés) : voir le journal des lots au **§11**. Le cœur
 > de **L3** (calendrier, indisponibilités, blocage serveur + override journalisé) est livré au
-> **lot 1 bis** (§11), ainsi que la vue calendrier des séances. L2 (liste paginée des séances),
-> L4/L5 (Drive + documents) et L6 (finitions) restent à faire.
+> **lot 1 bis** (§11), ainsi que la vue calendrier des séances. **L5 (documents)** est livré au
+> **lot 1 ter** côté formateur, avec la résolution de stockage de **L4** et sa page de configuration.
+> L2 (liste paginée des séances), les compléments de L4 (navigateur de dossiers, test, alerte) et
+> L6 (finitions) restent à faire.
 
 ---
 
@@ -682,13 +690,68 @@ du formateur **depuis la fiche** (l'API existe, l'écran viendra avec L6) et la 
 - Notification au formateur et au Peda lors d'un conflit évité (D9), fusion visuelle des plages
   contiguës, et demi-journée (D4, option ultérieure).
 
+### Lot 1 ter — Mes documents (#1084, livré le 2026-12-09)
+
+**Périmètre livré** — **L5** côté formateur : dépôt, liste, téléchargement proxifié et suppression
+logique de ses documents. La résolution de stockage de **L4** est livrée en amont (collection de
+configuration + service + repli), mais **sans son écran de paramétrage** : la fonctionnalité marche
+dès le premier dépôt, et l'écran pourra figer le propriétaire ensuite.
+
+| Domaine | Livré |
+|---|---|
+| Base | collections `formateur_documents` (métadonnées, index `{formateur_id, created_at}` et `{drive_file_id}`) et `formateur_drive_config` (singleton par région : `owner_user_ids` ordonnés, `root_folder_id`) ; `formateurs.drive_folder_id` (cache du dossier personnel) ; aucune migration MySQL |
+| Backend service | `FormateurDocumentService` (liste, dépôt, téléchargement, suppression logique, quotas 200 documents / 500 Mo / 20 Mo par fichier, liste blanche d'extensions, nom assaini, bascule de propriétaire sur jeton mort, dossier recréé si celui du propriétaire précédent manque) ; `FormateurDriveConfigService` (`getConfig`, `saveConfig`, `resolveOwners` avec repli sur le premier compte Peda/AD/Gestion connecté) ; `FormateurService.remove` supprime les métadonnées de la fiche |
+| Backend routes | formateur : `GET|POST /api/formateur/documents`, `GET /api/formateur/documents/:id/download`, `DELETE /api/formateur/documents/:id` (`multer` mémoire 20 Mo, erreurs de dépôt en 413/400) ; Peda : `GET|PUT /api/peda/formateur-drive` (propriétaires ordonnés, état de connexion Google et comptes éligibles) |
+| Journal fiche | actions `document_uploaded`, `document_deleted` |
+| Front | `pages/formateur/DocumentsFormateur.tsx`, onglet « Mes documents » dans `FormateurLayout`, `api/formateurApp.ts` (dépôt multipart, téléchargement blob, suppression) ; côté Peda `pages/peda/DriveFormateurs.tsx` (+ entrée « Dossiers Drive » dans `PedaLayout`), `api/peda.ts` (dossier parent, propriétaires ordonnés avec bascule, comptes éligibles) |
+| Tests | `rest/formateur/__tests__/formateurDocuments.test.ts` (12 tests : configuration Peda du stockage, dépôt + nom assaini + cache du dossier sous le parent configuré, conflit de nom suffixé, téléchargement proxifié, cloisonnement, format/taille refusés, quota de volume, absence de propriétaire, dossier parent non configuré, bascule `invalid_grant`, fichier disparu → 410, suppression + journal) |
+| Docs | `CHANGELOG.md` + copie front, `mongo-schema.md`, `RGPD.md`, `E2E.md` §3.14 octies, `back/README.md`, `front/disciplina-front/README.md`, ce journal |
+
+**Décisions prises pendant le lot**
+
+- Le type MIME découle de l'**extension**, jamais du `Content-Type` multipart (contrôlé par le
+  client) ; HTML et SVG sont exclus de la liste blanche.
+- **Aucun partage Drive** : le téléchargement est proxifié en pièce jointe, avec le type figé au
+  dépôt, `Content-Disposition: attachment` et `nosniff`.
+- Les pannes de stockage sortent en **503 `drive_unavailable`** avec un message rédigé pour le
+  formateur. `httpError` porte pour cela un drapeau `expose` que `sendError` respecte sur les 5xx,
+  réservé aux erreurs dont le texte est destiné à l'utilisateur (jamais un détail interne).
+- Les métadonnées portent l'auteur et la date ; liste et quotas se calculent en base, sans appel
+  Drive — le Drive n'est sollicité qu'au dépôt, au téléchargement et à la suppression.
+- Le dossier `<Nom> (<email>)` est créé **directement sous le dossier parent configuré**
+  (`formateur_drive_config.root_folder_id`, saisi par le Peda) — il n'y a pas de dossier
+  `Formateurs` par défaut, et sans parent configuré le dépôt est refusé (503) plutôt que d'écrire
+  à la racine du Drive. Le dossier est mémorisé sur la fiche ; un 404 à l'upload (dossier créé
+  chez un propriétaire précédent, ou supprimé) le fait recréer chez le propriétaire courant.
+- Changer le dossier parent ne déplace **pas** les documents existants : les dossiers déjà mémorisés
+  sur les fiches restent utilisés, le nouveau parent s'applique aux fiches sans cache.
+- La suppression est **logique** puis retire le fichier du Drive au mieux : le document cesse
+  immédiatement d'être listé et téléchargeable, même si Google répond mal.
+- La suppression d'une fiche supprime les métadonnées (le journal reste) ; les fichiers Drive ne
+  sont **pas** purgés automatiquement (purge manuelle par le service pédagogique).
+- Le compte stockeur se résout sans configuration (premier compte staff connecté), mais le **dossier
+  parent doit être désigné** : sans lui, le dépôt est refusé (503) plutôt que d'écrire à la racine
+  du Drive. La route `PUT /api/peda/formateur-drive` permet de le définir tant que l'écran L4 n'existe
+  pas.
+
+**Reste à faire sur L4/L5**
+
+- L4 : navigateur de dossiers (choisir le parent depuis l'UI plutôt que par identifiant), test de
+  bout en bout (création / écriture / suppression d'un dossier d'essai) et alerte de reconnexion
+  quand aucun propriétaire n'a de jeton valide — la page de configuration existe désormais.
+- L6 : bloc documents sur `FicheFormateur` (liste, déposant, date, téléchargement, suppression
+  motivée), alerte Peda quand le stockage est indisponible, purge / conservation bornée (RGPD).
+
 ---
 
 ## Annexe — Fichiers à créer ou modifier
 
-> **État au 2026-11-12.** Le lot 1 n'a **pas** créé `FormateurAppService`, `formateurSession.schema`
-> ni `formateurAccessTemplate` : l'identité passe par `UserService` (voir §11). Les fichiers de la
-> liste restent la cible des lots L2 à L5.
+> **État au 2026-12-11.** Le lot 1 n'a **pas** créé `FormateurAppService`, `formateurSession.schema`
+> ni `formateurAccessTemplate` : l'identité passe par `UserService` (voir §11). Le lot 1 ter a créé
+> `formateurDocument.schema.ts`, `formateurDriveConfig.schema.ts`, `FormateurDocumentRepository`,
+> `FormateurDriveConfigRepository`, `FormateurDocumentService`, `FormateurDriveConfigService` et la
+> page `pages/peda/DriveFormateurs.tsx`. Les autres fichiers de la liste restent la cible de L2 et
+> des compléments de L4 / L6.
 
 **Créer**
 

@@ -27,11 +27,16 @@ export class FormateurRepository {
         return getModels().Formateur.findOne({ user_id: userId }).lean() as unknown as Promise<Formateur | null>;
     }
 
-    async create(data: Omit<Formateur, '_id' | 'created_at' | 'updated_at'>): Promise<Formateur> {
+    async create(
+        data: Omit<Formateur, '_id' | 'created_at' | 'updated_at' | 'drive_folder_id'> & {
+            drive_folder_id?: string | null;
+        },
+    ): Promise<Formateur> {
         const now = new Date();
         const doc = new (getModels().Formateur)({
             _id: randomUUID(),
             ...data,
+            drive_folder_id: data.drive_folder_id ?? null,
             email: normalizeFormateurEmail(data.email),
             created_at: now,
             updated_at: now,

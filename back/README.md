@@ -20,7 +20,7 @@ src/
   config/env.ts         Hand-rolled environment validator (exits on invalid/missing vars)
   db/
     mongo/connection.ts Mongoose connection (DB: human_ressources)
-    mongo/schemas/      23 Mongoose schemas (candidates, offers, needs_analysis, séances, émargements, formateurs…)
+    mongo/schemas/      27 Mongoose schemas (candidates, offers, needs_analysis, séances, émargements, formateurs, documents formateurs…)
     mysql/connection.ts MySQL2 connection pool (DB: disciplina)
     mysql/migrations.ts runMysqlMigrations() — auto-applies missing columns at boot
   external/             10 third-party integrations & cross-cutting infrastructure
@@ -49,9 +49,9 @@ src/
   repositories/
     mysql/              18 repositories: UserRepository, CompanyRepository, CompanyBlacklistRepository,
                         MatchLinkRepository, InterviewAccessRepository, FilizRepository…
-    mongo/              22 repositories: CandidateRepository, OfferRepository, NeedsAnalysisRepository,
+    mongo/              24 repositories: CandidateRepository, OfferRepository, NeedsAnalysisRepository,
                         SeanceRepository, EmargementRepository, FormateurRepository,
-                        FormateurAvailabilityRepository…
+                        FormateurAvailabilityRepository, FormateurDocumentRepository…
   services/             ~30 services: CompaniesService, CompaniesBlacklistService, UserService,
                         CandidateService, OfferService, NeedsAnalysisService, KpiService, PdfService,
                         pagination (cursor pagination helpers)
@@ -72,10 +72,10 @@ src/
     matching/           Candidate ↔ offer matching endpoints
     needsAnalysis/      Needs-analysis REST endpoints
     notifications/      SSE notification stream
-    peda/               Péda: drafts, alternants, sessions, SA (séquences), ruptures (see scheduler/)
+    peda/               Péda: drafts, alternants, sessions, SA (séquences), ruptures, config du stockage des documents formateurs (see scheduler/)
     emargement/         Péda: feuilles d'émargement — staff séances + assiduité + exports (§8) + lien formateur / QR alternant publics
     formateurs/         Péda: annuaire des formateurs — fiches, statistiques d'heures, journal des saisies et notes, gestion du compte de connexion et déclaration d'indisponibilités pour leur compte
-    formateur/          Espace formateur (`FORMATEUR` only): `GET /me` (prochaine séance et compteurs), `GET /calendar` (séances + indisponibilités), `GET|POST|DELETE /availability` — tout est résolu par la session
+    formateur/          Espace formateur (`FORMATEUR` only): `GET /me` (prochaine séance et compteurs), `GET /calendar` (séances + indisponibilités), `GET|POST|DELETE /availability`, `GET|POST /documents` + `GET /documents/:id/download` + `DELETE /documents/:id` (dépôt Drive du compte Peda, téléchargement proxifié, quotas) — tout est résolu par la session
     mailTemplates/      Mail templates CRUD
     sectorSettings/     Sector reference settings
     filiz/              Filiz ERP endpoints

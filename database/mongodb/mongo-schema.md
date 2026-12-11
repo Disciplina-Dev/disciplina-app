@@ -411,6 +411,7 @@ Annuaire des formateurs du Peda (#955). Une fiche par intervenant, partagée par
 | `phone` | string \| null | téléphone libre (≤ 40 car.) |
 | `comment` | string \| null | commentaire libre du Peda (≤ 2 000 car.) |
 | `user_id` | number \| null | `users.id` (MySQL) du compte de connexion rattaché (`JobRole.FORMATEUR`) ; `null` = fiche sans accès. Unicité tenue par `FormateurService.createAccount` (pas d'index unique : Mongo n'accepte qu'un seul `null` par index unique non sparse) |
+| `drive_folder_id` | string \| null | dossier Drive personnel (`<Nom> (<email>)`) créé au premier dépôt sous le dossier parent configuré, et mémorisé pour éviter des appels Drive à chaque envoi ; `null` = pas encore résolu |
 | `created_by` | number \| null | `users.id` (MySQL) de l'auteur de la création |
 | `created_at`, `updated_at` | Date | |
 
@@ -424,9 +425,9 @@ Journal d'une fiche formateur : **append-only**, une ligne par événement (cré
 |-------|------|-------|
 | `_id` | string | UUID |
 | `formateur_id` | string | required, indexé avec `at` |
-| `action` | enum | `formateur_created` \| `formateur_updated` \| `note` \| `formateur_deleted` \| `account_created` \| `account_password_reset` \| `account_deleted` \| `unavailability_created` \| `unavailability_deleted` \| `seance_forced` |
-| `changes` | array | diff des champs modifiés (`formateur_updated`) : `{ field: 'name' \| 'email' \| 'phone' \| 'comment', from, to }` ; vide pour une création, une note, une action de compte ou d'indisponibilité |
-| `note` | string \| null | texte libre d'une note Peda (≤ 2 000 car.) ; porte aussi le libellé d'une indisponibilité créée / retirée et le contournement `seance_forced` |
+| `action` | enum | `formateur_created` \| `formateur_updated` \| `note` \| `formateur_deleted` \| `account_created` \| `account_password_reset` \| `account_deleted` \| `unavailability_created` \| `unavailability_deleted` \| `seance_forced` \| `document_uploaded` \| `document_deleted` |
+| `changes` | array | diff des champs modifiés (`formateur_updated`) : `{ field: 'name' \| 'email' \| 'phone' \| 'comment', from, to }` ; vide pour une création, une note, une action de compte, d'indisponibilité ou de document |
+| `note` | string \| null | texte libre d'une note Peda (≤ 2 000 car.) ; porte aussi le libellé d'une indisponibilité créée / retirée, d'un dépôt / retrait de document et le contournement `seance_forced` |
 | `actor_id`, `actor_name` | number / string \| null | auteur de l'action (`users.id` + nom au moment de l'action) |
 | `at` | Date | horodatage serveur |
 
@@ -447,6 +448,40 @@ Indisponibilités déclarées par un formateur (#1084), depuis son espace (`/for
 | `created_at` | Date | horodatage serveur |
 
 `{ formateur_id: 1, from_date: -1 }` et `{ formateur_id: 1, to_date: 1 }` — lecture d'une fiche et recherche de la plage couvrant une date (`from_date <= date <= to_date`). Aucun index unique : les chevauchements sont permis. La suppression d'une fiche formateur supprime ses indisponibilités (elles n'ont plus de sens), alors que son journal est conservé.
+
+## Collection: formateur_documents
+
+Documents déposés dans « Mes documents » (#1084, `AUDIT_FORMATEUR.md` §3.7). Le **contenu** n'est pas en base : il vit dans le Google Drive d'un compte staff (voir `formateur_drive_config`), dans un dossier `<Nom> (<email>)` créé sous le dossier parent configuré. Cette collection ne porte que les métadonnées, ce qui permet de lister sans appeler Drive, de connaître l'auteur du dépôt et de garder la trace côté journal. Aucun lien de partage Drive n'est créé : le téléchargement est proxifié par le backend.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `_id` | string | UUID |
+| `formateur_id` | string | required — `formateurs._id` |
+| `name` | string | required — nom d'origine assaini (≤ 180 car.), extension comprise |
+| `mime_type` | string | required — déduit de l'extension (liste blanche), jamais du type annoncé par le client |
+| `size` | number | required — taille en octets, base du quota |
+| `drive_file_id` | string | required — identifiant du fichier Drive |
+| `drive_folder_id` | string | required — dossier Drive qui contient le fichier |
+| `uploaded_by` | string | `formateur` (dépôt depuis l'espace) ou `peda` (dépôt pour son compte) |
+| `uploaded_by_user_id` | number \| null | `users.id` du déposant quand il est staff, `null` pour un dépôt du formateur |
+| `created_at` | Date | horodatage du dépôt |
+| `deleted_at` | Date \| null | suppression logique : le document n'est plus listé ni téléchargeable ; le fichier est retiré du Drive au mieux |
+
+`{ formateur_id: 1, created_at: -1 }` — liste d'un formateur, du plus récent au plus ancien ; `{ drive_file_id: 1 }` — retrouver un fichier. Les compteurs de quota (nombre et volume actifs) s'obtiennent par agrégation (`$match` sur `deleted_at: null` puis `$group`). La suppression d'une fiche formateur supprime les métadonnées ; les fichiers Drive ne sont pas purgés automatiquement.
+
+## Collection: formateur_drive_config
+
+Configuration du stockage des documents formateurs, **un document par région** (`_id = formateur_drive`), sur le modèle de `drive_folder_config` / `ab_drive_config`. La route staff `GET|PUT /api/peda/formateur-drive` permet de fixer les propriétaires et le dossier racine ; l'écran de paramétrage (`AUDIT_FORMATEUR.md` §3.8) reste à construire. Tant que la liste des propriétaires est vide, le premier compte staff connecté à Google (Peda, puis AD, puis Gestion) est utilisé.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `_id` | string | `formateur_drive` (singleton par région) |
+| `owner_user_ids` | number[] | `users.id` des comptes staff candidats au stockage, **dans l'ordre de préférence** ; les comptes sans jeton Google sont ignorés, et le suivant prend le relais si le jeton est révoqué |
+| `root_folder_id` | string \| null | dossier parent dans lequel sont créés les dossiers des formateurs ; **aucun dossier par défaut** : `null` = non configuré, les dépôts sont refusés (503) |
+| `updated_by` | number \| null | `users.id` du membre du staff qui a enregistré la configuration |
+| `updated_at` | Date | dernière modification |
+
+Aucun index secondaire : le document est lu par `_id`.
 
 ## Collection: seances
 

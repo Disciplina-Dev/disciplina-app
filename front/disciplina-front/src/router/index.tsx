@@ -60,6 +60,7 @@ import Ruptures from "@/pages/peda/Ruptures";
 import Emargements from "@/pages/peda/Emargements";
 import EmargementSeance from "@/pages/peda/EmargementSeance";
 import Assiduite from "@/pages/peda/Assiduite";
+import DriveFormateurs from "@/pages/peda/DriveFormateurs";
 import FormateurEmargement from "@/pages/emargement/FormateurEmargement";
 import PublicSigning from "@/pages/emargement/PublicSigning";
 
@@ -73,6 +74,7 @@ import ProfilsMatches from "@/pages/entreprise/ProfilsMatches";
 import FormateurLayout from "@/components/layout/FormateurLayout";
 import DashboardFormateur from "@/pages/formateur/DashboardFormateur";
 import CalendrierFormateur from "@/pages/formateur/CalendrierFormateur";
+import DocumentsFormateur from "@/pages/formateur/DocumentsFormateur";
 
 import PublicPortalLayout from "@/components/legal/PublicPortalLayout";
 import CguPage from "@/pages/legal/CguPage";
@@ -234,6 +236,11 @@ export const router = createBrowserRouter([
       { path: "emargements/:id", element: <EmargementSeance />, handle: { crumb: "Feuille d’émargement" } },
       { path: "assiduite", element: <Assiduite />, handle: { crumb: "Assiduité" } },
       { path: "mail", element: <MailTemplates scope="peda" />, handle: { crumb: "Modèles mail" } },
+      {
+        path: "parametres/drive-formateurs",
+        element: <DriveFormateurs />,
+        handle: { crumb: "Dossiers Drive formateurs" },
+      },
       { path: "profil", element: <ProfilePage />, handle: { crumb: "Mon profil" } },
     ],
   },
@@ -254,7 +261,7 @@ export const router = createBrowserRouter([
     ],
   },
   // Espace des intervenants : comptes créés par le Peda (voir AUDIT_FORMATEUR.md
-  // — calendrier et indisponibilités livrés, séances et documents à venir).
+  // — tableau de bord, planning, documents livrés ; liste « Mes séances » à venir).
   {
     path: "/formateur",
     element: (
@@ -266,6 +273,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <DashboardFormateur />, handle: { crumb: "Tableau de bord" } },
       { path: "calendrier", element: <CalendrierFormateur />, handle: { crumb: "Mon planning" } },
+      { path: "documents", element: <DocumentsFormateur />, handle: { crumb: "Mes documents" } },
     ],
   },
   // Portails accessibles par lien signé — encadrés par les mentions légales

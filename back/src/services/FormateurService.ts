@@ -1,6 +1,7 @@
 import { FormateurHistoryRepository } from '../repositories/mongo/FormateurHistoryRepository';
 import { FormateurRepository, normalizeFormateurEmail } from '../repositories/mongo/FormateurRepository';
 import { FormateurAvailabilityRepository } from '../repositories/mongo/FormateurAvailabilityRepository';
+import { FormateurDocumentRepository } from '../repositories/mongo/FormateurDocumentRepository';
 import { SeanceRepository } from '../repositories/mongo/SeanceRepository';
 import {
     FORMATEUR_CHANGE_FIELDS,
@@ -299,6 +300,7 @@ export class FormateurService {
         private readonly history = new FormateurHistoryRepository(),
         private readonly seances = new SeanceRepository(),
         private readonly availability = new FormateurAvailabilityRepository(),
+        private readonly documents = new FormateurDocumentRepository(),
         private readonly users = new UserService(),
         private readonly userDeletion = new UserDeletionService(),
     ) {}
@@ -494,6 +496,9 @@ export class FormateurService {
         // Les indisponibilités n'ont plus de fiche à couvrir : elles partent avec
         // elle, contrairement au journal qui reste comme trace des saisies.
         await this.availability.deleteByFormateur(formateur._id);
+        // Les métadonnées des documents suivent la même règle ; les fichiers
+        // restent dans le Drive du compte Peda (purge manuelle, hors périmètre).
+        await this.documents.deleteByFormateur(formateur._id);
         await this.record(formateur._id, 'formateur_deleted', [], `Fiche supprimée (${formateur.email})`, userId);
         await this.formateurs.delete(formateur._id);
     }

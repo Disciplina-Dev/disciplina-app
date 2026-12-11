@@ -22,9 +22,42 @@ export interface Formateur {
      * seul `null` par index unique non sparse).
      */
     user_id: number | null;
+    /**
+     * Dossier Drive personnel du formateur (`<Nom> (<email>)`), créé sous le
+     * dossier parent configuré par le Peda et mémorisé au premier dépôt pour
+     * éviter des appels Drive à chaque envoi. `null` = dossier pas encore résolu.
+     */
+    drive_folder_id: string | null;
     created_by: number | null;
     created_at: Date | string;
     updated_at: Date | string;
+}
+
+/**
+ * Document déposé par un formateur (« Mes documents »). Les métadonnées vivent
+ * en base, le contenu dans le Drive du compte Peda qui stocke les dépôts :
+ * aucun lien de partage n'est créé, la seule porte est le téléchargement
+ * proxifié par le backend. La suppression est logique (`deleted_at`) et le
+ * fichier est retiré du Drive au mieux.
+ */
+export interface FormateurDocument {
+    _id: string;
+    formateur_id: string;
+    /** Nom d'origine assaini, utilisé pour l'affichage et le téléchargement. */
+    name: string;
+    /** Type MIME déduit de l'extension, jamais celui annoncé par le client. */
+    mime_type: string;
+    /** Taille en octets, telle qu'acceptée au dépôt. */
+    size: number;
+    drive_file_id: string;
+    /** Dossier Drive qui contient le fichier (cache de la fiche ou dossier résolu). */
+    drive_folder_id: string;
+    /** `formateur` (dépôt depuis l'espace) ou `peda` (dépôt pour son compte). */
+    uploaded_by: 'formateur' | 'peda';
+    uploaded_by_user_id: number | null;
+    created_at: Date | string;
+    /** Suppression logique : le document n'est plus listé ni téléchargeable. */
+    deleted_at: Date | string | null;
 }
 
 /**
@@ -67,6 +100,8 @@ export const FORMATEUR_HISTORY_ACTIONS = [
     'unavailability_created',
     'unavailability_deleted',
     'seance_forced',
+    'document_uploaded',
+    'document_deleted',
 ] as const;
 export type FormateurHistoryAction = (typeof FORMATEUR_HISTORY_ACTIONS)[number];
 

@@ -14,6 +14,7 @@ const formateurSchema = new Schema<Formateur & Document>(
         phone: { type: String, default: null },
         comment: { type: String, default: null },
         user_id: { type: Number, default: null },
+        drive_folder_id: { type: String, default: null },
         created_by: { type: Number, default: null },
         created_at: { type: Date },
         updated_at: { type: Date },

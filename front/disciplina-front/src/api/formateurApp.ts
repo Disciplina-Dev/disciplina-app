@@ -4,6 +4,8 @@ import type {
   FormateurAvailabilityInput,
   FormateurCalendar,
   FormateurDashboard,
+  FormateurDocument,
+  FormateurDocuments,
 } from '@/types/formateur'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -41,6 +43,56 @@ export async function createFormateurUnavailability(
 
 export async function deleteFormateurUnavailability(id: string): Promise<void> {
   const response = await apiFetch(`/api/formateur/availability/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new Error(typeof body?.error === 'string' ? body.error : 'Suppression impossible')
+  }
+}
+
+// ── Mes documents ────────────────────────────────────────────────────────
+
+/** Liste des documents et état du quota (nombre, volume, taille max par fichier). */
+export async function fetchFormateurDocuments(): Promise<FormateurDocuments> {
+  return apiJson<FormateurDocuments>('/api/formateur/documents')
+}
+
+export async function uploadFormateurDocument(file: File): Promise<FormateurDocument> {
+  const form = new FormData()
+  form.append('file', file)
+  const body = await apiJson<{ document: FormateurDocument }>('/api/formateur/documents', {
+    method: 'POST',
+    body: form,
+  })
+  return body.document
+}
+
+/**
+ * Téléchargement proxifié : le backend est la seule porte vers le Drive du
+ * compte Peda (aucun lien partagé). Le fichier est récupéré puis rendu au
+ * navigateur sous son nom d'origine.
+ */
+export async function downloadFormateurDocument(doc: FormateurDocument): Promise<void> {
+  const response = await apiFetch(`/api/formateur/documents/${encodeURIComponent(doc.id)}/download`)
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new Error(typeof body?.error === 'string' ? body.error : 'Téléchargement impossible')
+  }
+
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = window.document.createElement('a')
+  link.href = url
+  link.download = doc.name
+  window.document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+export async function deleteFormateurDocument(id: string): Promise<void> {
+  const response = await apiFetch(`/api/formateur/documents/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
   if (!response.ok) {

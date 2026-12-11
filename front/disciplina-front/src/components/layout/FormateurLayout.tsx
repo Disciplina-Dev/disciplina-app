@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { IconCalendar, IconDashboard, IconLogout, IconUser } from '@/components/ui/icons'
+import { IconCalendar, IconDashboard, IconFile, IconLogout, IconUser } from '@/components/ui/icons'
 import Logo from '@/components/ui/Logo'
 import ThemeToggle from '@/components/ui/ThemeToggle'
 import RouteBreadcrumb from '@/components/ui/RouteBreadcrumb'
@@ -84,6 +84,10 @@ export default function FormateurLayout() {
           <NavLink to="/formateur/calendrier" className={tabClass}>
             <IconCalendar width={15} height={15} />
             Mon planning
+          </NavLink>
+          <NavLink to="/formateur/documents" className={tabClass}>
+            <IconFile width={15} height={15} />
+            Mes documents
           </NavLink>
         </div>
       </nav>

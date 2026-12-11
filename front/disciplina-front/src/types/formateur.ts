@@ -139,3 +139,30 @@ export interface FormateurCalendar {
   seances: FormateurSeance[]
   unavailabilities: FormateurAvailability[]
 }
+
+/** Document déposé dans « Mes documents » (métadonnées servies par le backend). */
+export interface FormateurDocument {
+  id: string
+  name: string
+  mimeType: string
+  /** Taille en octets. */
+  size: number
+  uploadedBy: 'formateur' | 'peda'
+  createdAt: string
+}
+
+export interface FormateurDocumentsQuota {
+  count: number
+  maxCount: number
+  /** Volume total actif, en octets. */
+  bytes: number
+  maxBytes: number
+  maxFileBytes: number
+  allowedExtensions: string[]
+}
+
+/** Réponse de `GET /api/formateur/documents`. */
+export interface FormateurDocuments {
+  documents: FormateurDocument[]
+  quota: FormateurDocumentsQuota
+}

@@ -1,5 +1,5 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
-import { IconDashboard, IconLogout, IconMail, IconReport, IconSettings, IconSignature, IconSpreadsheet, IconTraining, IconUnlink, IconUser, IconUsers } from '@/components/ui/icons'
+import { IconDashboard, IconFolderSettings, IconLogout, IconMail, IconReport, IconSettings, IconSignature, IconSpreadsheet, IconTraining, IconUnlink, IconUser, IconUsers } from '@/components/ui/icons'
 import { useAuthStore, useCurrentUser } from '@/store/authStore'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import RouteBreadcrumb from '@/components/ui/RouteBreadcrumb'
@@ -69,6 +69,11 @@ export default function PedaLayout() {
             <NavItem to="/peda/assiduite" icon={<IconReport width={18} height={18} />} label="Assiduité" />
             <NavItem to="/peda" end icon={<IconSpreadsheet width={18} height={18} />} label="Suivi absences" />
             <NavItem to="/peda/mail" icon={<IconMail width={18} height={18} />} label="Modèles mail" />
+            <NavItem
+              to="/peda/parametres/drive-formateurs"
+              icon={<IconFolderSettings width={18} height={18} />}
+              label="Dossiers Drive"
+            />
           </nav>
 
           {/* Le changement d'espace se fait par le sélecteur en tête de barre. */}

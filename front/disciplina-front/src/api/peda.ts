@@ -1,4 +1,5 @@
 import { apiFetch } from '@/api/httpClient'
+import type { UserRole } from '@/store/authStore'
 
 export interface PedaDraftRunReport {
   pedas: number
@@ -124,4 +125,43 @@ export async function reconcilePedaCalendar(
   // repousse l'état des SA : c'est le seul point d'entrée qui fait le pull.
   const { report } = await fetchPedaCalendarEvents(timeMin, timeMax)
   return report
+}
+
+// ── Stockage des documents formateurs (« Mes documents ») ────────────────────
+
+/** Compte staff éligible au stockage des documents formateurs. */
+export interface FormateurDriveOwner {
+  id: number
+  /** `null` si le compte configuré n'existe plus. */
+  name: string | null
+  role: UserRole | null
+  googleConnected: boolean
+}
+
+export interface FormateurDriveConfig {
+  /** Propriétaires de stockage, dans l'ordre de bascule. */
+  ownerUserIds: number[]
+  /** Dossier Drive dans lequel sont créés les dossiers des formateurs. */
+  rootFolderId: string | null
+  /** État des propriétaires configurés, dans l'ordre. */
+  owners: FormateurDriveOwner[]
+  /** Comptes éligibles (Peda, AD, Gestion), pour le sélecteur. */
+  availableOwners: FormateurDriveOwner[]
+}
+
+export async function fetchFormateurDriveConfig(): Promise<FormateurDriveConfig> {
+  const res = await pedaFetch('/formateur-drive')
+  return res.json()
+}
+
+export async function saveFormateurDriveConfig(input: {
+  ownerUserIds: number[]
+  rootFolderId: string | null
+}): Promise<FormateurDriveConfig> {
+  const res = await pedaFetch('/formateur-drive', {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify(input),
+  })
+  return res.json()
 }

@@ -75,9 +75,10 @@ src/
     entreprise/         DashboardEntreprise, FormulaireAB, GestionApprentis,
                         GestionRDV, ProfilsMatches
     formateur/          DashboardFormateur — prochaine séance et compteurs ;
-                        CalendrierFormateur — planning mensuel et indisponibilités
+                        CalendrierFormateur — planning mensuel et indisponibilités ;
+                        DocumentsFormateur — dépôt et téléchargement de ses documents
     admin/              AdminUsers
-    peda/               SuiviAbsences
+    peda/               SuiviAbsences ; DriveFormateurs — config Drive des documents formateurs
     profile/            ProfilePage
     publicMatch/        MatchGate, MatchComparator
     publicInterview/    InterviewGate, InterviewSlotPicker
@@ -182,6 +183,7 @@ src/
 | `/peda/formateurs` | `ListeFormateurs` | Trainer directory (séances, teaching hours, sessions) |
 | `/peda/formateurs/:id` | `FicheFormateur` | Trainer detail: stats, séance history, change/note journal |
 | `/peda/mail` | `MailTemplates` | Email templates |
+| `/peda/parametres/drive-formateurs` | `DriveFormateurs` | Storage config for trainers' documents: parent Drive folder, ordered storage accounts with Google connection state |
 | `/peda/profil` | `ProfilePage` | User profile |
 
 ### Enterprise (`/entreprise`) — Role: ENTREPRISE
@@ -202,6 +204,7 @@ Comptes créés par le Peda depuis la fiche formateur (`/peda/formateurs/:id`), 
 |------|-----------|---------|
 | `/formateur` | `DashboardFormateur` | Prochaine séance (aujourd'hui inclus) et compteurs séances à venir / passées |
 | `/formateur/calendrier` | `CalendrierFormateur` | Planning mensuel (séances) et déclaration des jours indisponibles, retrait d'une plage |
+| `/formateur/documents` | `DocumentsFormateur` | « Mes documents » : dépôt (20 Mo max, formats bureautiques et images), liste, téléchargement proxifié et suppression ; quota affiché |
 
 ## Commands
 

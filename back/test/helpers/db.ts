@@ -11,6 +11,8 @@ import { EmargementModel } from '../../src/db/mongo/schemas/emargement.schema';
 import { FormateurModel } from '../../src/db/mongo/schemas/formateur.schema';
 import { FormateurHistoryModel } from '../../src/db/mongo/schemas/formateurHistory.schema';
 import { FormateurAvailabilityModel } from '../../src/db/mongo/schemas/formateurAvailability.schema';
+import { FormateurDocumentModel } from '../../src/db/mongo/schemas/formateurDocument.schema';
+import { FormateurDriveConfigModel } from '../../src/db/mongo/schemas/formateurDriveConfig.schema';
 
 const CLEARED_TABLES = [
     'mcp_audit_log',
@@ -85,4 +87,9 @@ export async function dropMongo(): Promise<void> {
     await FormateurModel.deleteMany({});
     await FormateurHistoryModel.deleteMany({});
     await FormateurAvailabilityModel.deleteMany({});
+    // Documents formateurs : les métadonnées pointent vers des fichiers Drive
+    // simulés dans les tests, et la config de stockage désigne des `users.id`
+    // qui repartent de 1 d'un fichier de test à l'autre.
+    await FormateurDocumentModel.deleteMany({});
+    await FormateurDriveConfigModel.deleteMany({});
 }
