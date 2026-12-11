@@ -1,21 +1,13 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { buildRawMessage } from '../mime.builder';
 import {
     NO_REPLY_ADDRESS,
+    NO_REPLY_ADDRESS_ANNEMASSE,
     NO_REPLY_FOOTER_HTML,
     NO_REPLY_FOOTER_TEXT,
+    noReplyAddress,
     withNoReply,
 } from '../no-reply';
-
-const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
-
-function setNodeEnv(value: string): void {
-    process.env.NODE_ENV = value;
-}
-
-afterEach(() => {
-    process.env.NODE_ENV = ORIGINAL_NODE_ENV;
-});
 
 function decodeRaw(raw: string): string {
     return Buffer.from(raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
@@ -26,7 +18,6 @@ const BASE_OPTIONS = {
     subject: 'Sujet',
     text: 'Corps texte',
 };
-
 
 describe('withNoReply', () => {
     it('ajoute replyTo et le pied de page quand la fonctionnalité est active', () => {
@@ -49,6 +40,17 @@ describe('withNoReply', () => {
         expect(result.replyTo).toBe(NO_REPLY_ADDRESS);
         expect(result.html.match(new RegExp(NO_REPLY_FOOTER_HTML, 'g'))?.length).toBe(1);
         expect(result.text.match(new RegExp(NO_REPLY_FOOTER_TEXT, 'g'))?.length).toBe(1);
+    });
+
+    it('utilise la boîte et le pied de page Annemasse pour le tenant Annemasse', () => {
+        const result = withNoReply({ ...BASE_OPTIONS, html: '<p>Bonjour</p>' }, 'annemasse');
+
+        expect(noReplyAddress('annemasse')).toBe(NO_REPLY_ADDRESS_ANNEMASSE);
+        expect(result.replyTo).toBe(NO_REPLY_ADDRESS_ANNEMASSE);
+        expect(result.html).toContain('automatiquement par DISCIPLINA ANNEMASSE.');
+        expect(result.text).toContain('automatiquement par DISCIPLINA ANNEMASSE.');
+        // Pas de signature Réunion dans un mail Annemasse.
+        expect(result.html).not.toContain(NO_REPLY_FOOTER_HTML);
     });
 });
 

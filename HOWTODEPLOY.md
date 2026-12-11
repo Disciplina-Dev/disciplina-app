@@ -340,12 +340,18 @@ the multi-tenant setup, and feature-specific conventions live in `CLAUDE.md` /
 
 **Rule:** any new script run at deployment time must be documented here.
 
-### System mail mailbox (`SYSTEM_MAIL_SENDER`)
+### System mail mailbox (`SYSTEM_MAIL_SENDER` / `SYSTEM_MAIL_SENDER_ANNEMASSE`)
 
 The "système" emails — HR notification of a new *Analyse du Besoin*, external
 access codes — are sent from a real Google mailbox, looked up **in each tenant's
-own `users` table** (`external/google/system-mail.ts`). The historical default is
-`dev@disciplina.re`; override it per tenant with `SYSTEM_MAIL_SENDER`.
+own `users` table** (`external/google/system-mail.ts`). One backend process
+serves both tenants, so the mailbox is selected by tenant:
+
+- `SYSTEM_MAIL_SENDER` — Réunion (and default), historical value `dev@disciplina.re`.
+- `SYSTEM_MAIL_SENDER_ANNEMASSE` — Annemasse. **Set it**: without it, Annemasse
+  mails are sent from the Réunion mailbox (or a staff fallback), which is why
+  Annemasse users reported receiving Réunion mail (cf. #1297). Use an
+  `@disciplina-annemasse.fr` mailbox.
 
 - The account must exist in the tenant DB **and** have a valid Google consent
   (`oauth_token` + `refresh_token`): sign in with it once via the Google button.
@@ -355,7 +361,7 @@ own `users` table** (`external/google/system-mail.ts`). The historical default i
   (sign in again) to stop the fallback.
 - Checks after a deploy: search the logs for `[SystemMail]` and run
   `SELECT email, oauth_token IS NOT NULL, refresh_token IS NOT NULL, is_deleted
-  FROM users WHERE email = '<SYSTEM_MAIL_SENDER>';` on each tenant.
+  FROM users WHERE email = '<mailbox>';` on each tenant.
 
 ### Claude.ai MCP connector (OAuth)
 

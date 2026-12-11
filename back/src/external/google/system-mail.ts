@@ -3,7 +3,7 @@ import { GoogleGmailService } from './gmail.service';
 import { isInvalidGrant } from './oauth-client';
 import { UserService } from '../../services/UserService';
 import { JobRole, User } from '../../types/user.types';
-import { env } from '../../config/env';
+import { tenantSystemMailSender } from '../../config/tenant';
 import type { SendEmailOptions } from './types';
 
 const gmailService = new GoogleGmailService();
@@ -62,25 +62,29 @@ async function resolveFallback(excludeIds: Set<number>): Promise<Sender | null> 
 /**
  * Envoie un mail depuis la boîte système du tenant courant.
  *
- * La boîte configurée (`SYSTEM_MAIL_SENDER`) est un point de défaillance
- * silencieux : compte absent de la base du tenant, supprimé, ou jeton révoqué
- * (le client OAuth purge alors les jetons en base). Sans elle, les mails
- * internes — dont « Nouvelle Analyse du Besoin » aux RH — disparaissaient
- * sans bruit alors que la notification in-app continuait. On bascule donc sur
- * un compte du staff connecté, et on loggue en `error` quand plus rien ne part.
+ * La boîte configurée (`SYSTEM_MAIL_SENDER_ANNEMASSE` sur Annemasse, sinon
+ * `SYSTEM_MAIL_SENDER`) est un point de défaillance silencieux : compte absent
+ * de la base du tenant, supprimé, ou jeton révoqué (le client OAuth purge alors
+ * les jetons en base). Sans elle, les mails internes — dont « Nouvelle Analyse
+ * du Besoin » aux RH — disparaissaient sans bruit alors que la notification
+ * in-app continuait. On bascule donc sur un compte du staff connecté, et on
+ * loggue en `error` quand plus rien ne part.
  *
  * Best-effort : ne jette jamais (l'appelant enchaîne notification + todo).
  */
 export async function sendSystemEmail(options: SendEmailOptions): Promise<void> {
     const triedIds = new Set<number>();
+    // Boîte du tenant courant : `SYSTEM_MAIL_SENDER_ANNEMASSE` sur Annemasse,
+    // `SYSTEM_MAIL_SENDER` sinon (cf. config/tenant.ts).
+    const systemMailbox = tenantSystemMailSender();
 
-    const configured = await userService.findByEmail(env.SYSTEM_MAIL_SENDER);
+    const configured = await userService.findByEmail(systemMailbox);
     if (isUsableSender(configured) && (await trySend(configured, options))) return;
     if (configured) triedIds.add(configured.id);
     if (!isUsableSender(configured)) {
         logger.warn(
-            { email: env.SYSTEM_MAIL_SENDER, found: Boolean(configured) },
-            `[SystemMail] Boîte système ${env.SYSTEM_MAIL_SENDER} indisponible (compte absent, supprimé ou Google non connecté) — repli sur un compte du staff`,
+            { email: systemMailbox, found: Boolean(configured) },
+            `[SystemMail] Boîte système ${systemMailbox} indisponible (compte absent, supprimé ou Google non connecté) — repli sur un compte du staff`,
         );
     }
 
@@ -88,13 +92,13 @@ export async function sendSystemEmail(options: SendEmailOptions): Promise<void> 
     if (fallback && (await trySend(fallback, options))) {
         logger.warn(
             { to: options.to, subject: options.subject, fallbackSenderId: fallback.id },
-            `[SystemMail] Mail envoyé depuis un compte du staff : reconnecter ${env.SYSTEM_MAIL_SENDER}`,
+            `[SystemMail] Mail envoyé depuis un compte du staff : reconnecter ${systemMailbox}`,
         );
         return;
     }
 
     logger.error(
-        { to: options.to, subject: options.subject, systemMailbox: env.SYSTEM_MAIL_SENDER },
-        `[SystemMail] Aucun expéditeur disponible pour les mails système — mail perdu. Reconnecter ${env.SYSTEM_MAIL_SENDER} (ou n'importe quel compte du staff) dans l'application.`,
+        { to: options.to, subject: options.subject, systemMailbox },
+        `[SystemMail] Aucun expéditeur disponible pour les mails système — mail perdu. Reconnecter ${systemMailbox} (ou n'importe quel compte du staff) dans l'application.`,
     );
 }

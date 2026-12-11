@@ -20,6 +20,7 @@ import { DEFAULT_COMMERCIAL_SIGNATURE } from './commercialSignatureTemplate';
 import { UserService } from './UserService';
 import { GoogleGmailService } from '../external/google/gmail.service';
 import { AB_SIGNATURE_SUBJECT, AB_SIGNATURE_BODY } from './abSignatureTemplate';
+import { buildNewAbNotificationEmail } from './abNotificationTemplate';
 import { UserRepository } from '../repositories/mysql/UserRepository';
 import { NotificationService } from './NotificationService';
 import { TodoService } from './TodoService';
@@ -704,31 +705,20 @@ export class NeedsAnalysisService {
         // Notifier par email uniquement les RH du secteur de l'AB
         const region = doc.company_infos?.sector;
         const emailRecipients = onlyRhUsers.filter((user) => user.email && userBelongsToSector(user, region));
-        const positionsHtml = `${offerCount} poste${offerCount > 1 ? 's' : ''}`;
         await Promise.all(
             emailRecipients.map((user) => {
                 const recipientName = [user.first_name, user.last_name].filter(Boolean).join(' ');
+                const email = buildNewAbNotificationEmail({
+                    companyName,
+                    offerCount,
+                    analysisId,
+                    frontendBaseUrl: env.FRONTEND_BASE_URL,
+                    recipientName,
+                });
                 return sendSystemEmail(
                     withNoReply({
                         to: user.email,
-                        subject: `Nouvelle Analyse du Besoin — ${companyName}`,
-                        html: `
-                        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-                            <p>Bonjour${recipientName ? ` ${recipientName}` : ''},</p>
-                            <p>Une nouvelle Analyse du Besoin en recrutement a été initiée par l'équipe commerciale.</p>
-                            <p><strong>${companyName}</strong> — ${positionsHtml} à pourvoir</p>
-                            <p style="margin-top: 20px;">
-                                <a href="${env.FRONTEND_BASE_URL}/rh/matching?needsAnalysis=${analysisId}"
-                                   style="display: inline-block; background: #1130A7; color: #fff; padding: 10px 20px; border-radius: 8px; text-decoration: none; font-weight: 600;">
-                                    Voir les candidats
-                                </a>
-                            </p>
-                            <br />
-                            <p style="margin-bottom: 0;">Cordialement,</p>
-                            <p style="margin-top: 4px; font-weight: bold; color: #1130A7;">L'équipe Disciplina</p>
-                        </div>
-                    `,
-                        text: `Bonjour${recipientName ? ` ${recipientName}` : ''},\n\nUne nouvelle Analyse du Besoin en recrutement a été initiée par l'équipe commerciale.\n\n${companyName} — ${positionsHtml} à pourvoir\n\nAccéder au matching : ${env.FRONTEND_BASE_URL}/rh/matching?needsAnalysis=${analysisId}\n\nCordialement,\nL'équipe Disciplina`,
+                        ...email,
                     }),
                 );
             }),
