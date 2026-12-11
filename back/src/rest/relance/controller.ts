@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { AuthRequest } from '../middleware/auth';
 import { GoogleGmailService } from '../../external/google/gmail.service';
-import { NO_REPLY_FOOTER_HTML, NO_REPLY_FOOTER_TEXT, withNoReply } from '../../external/google/no-reply';
+import { withNoReply } from '../../external/google/no-reply';
 import { UserService } from '../../services/UserService';
 import { CandidateService } from '../../services/CandidateService';
 import { CompaniesService } from '../../services/CompaniesService';
@@ -194,9 +194,6 @@ export async function sendRelance(req: AuthRequest, res: Response) {
     // Signature personnelle du RH, récupérée une seule fois pour tout le lot.
     const signatureHtml = await mailTemplateService.getSignatureHtml(req.user.id, 'rh').catch(() => '');
 
-    // pied de page
-    const noReplyFootnote = NO_REPLY_FOOTER_HTML;
-
     // NB : pas de header List-Unsubscribe ici. Ce mail vise une réponse individuelle
     // (Oui/Non) ; l'ajouter le fait classer « bulk » par Gmail et bascule en spam.
 
@@ -220,10 +217,9 @@ export async function sendRelance(req: AuthRequest, res: Response) {
   </p>
   <p>Un simple clic suffit, votre dossier sera mis à jour automatiquement.</p>
   <p>Cordialement,<br>L'équipe DISCIPLINA${signatureHtml}</p>
-  ${noReplyFootnote}
 </div>`;
 
-        const text = `Bonjour ${name},\n\nÊtes-vous toujours en recherche d'une alternance ?\n\nOui : ${ouiUrl}\nNon : ${nonUrl}\n\nCordialement,\nL'équipe DISCIPLINA${NO_REPLY_FOOTER_TEXT}`;
+        const text = `Bonjour ${name},\n\nÊtes-vous toujours en recherche d'une alternance ?\n\nOui : ${ouiUrl}\nNon : ${nonUrl}\n\nCordialement,\nL'équipe DISCIPLINA`;
 
         try {
             await gmailService.sendEmail(

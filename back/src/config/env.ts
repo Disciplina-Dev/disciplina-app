@@ -218,7 +218,12 @@ const data = {
     // codes d'accès externes). Doit exister dans la base du tenant ET avoir un
     // consentement Google valide ; sinon repli sur un compte du staff connecté
     // (cf. external/google/system-mail.ts). Un compte par tenant.
+    //
+    // Un seul process sert les deux tenants : `SYSTEM_MAIL_SENDER` est la boîte
+    // Réunion/par défaut, `SYSTEM_MAIL_SENDER_ANNEMASSE` la boîte Annemasse
+    // (sans quoi le mail part de la boîte Réunion pour un AB Annemasse, cf. #1297).
     SYSTEM_MAIL_SENDER: stringWithDefault('SYSTEM_MAIL_SENDER', 'dev@disciplina.re'),
+    SYSTEM_MAIL_SENDER_ANNEMASSE: optionalString('SYSTEM_MAIL_SENDER_ANNEMASSE'),
 
     // Dossier partagé racine "Candidat Nord" (fallback si pas de sous-dossier par TP).
     DRIVE_CANDIDATS_NORD_FOLDER_ID: optionalString('DRIVE_CANDIDATS_NORD_FOLDER_ID'),

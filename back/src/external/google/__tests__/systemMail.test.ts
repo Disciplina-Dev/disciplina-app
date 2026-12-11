@@ -3,7 +3,8 @@ import { truncateMysql } from '../../../../test/helpers/db';
 import { env } from '../../../config/env';
 import { GoogleGmailService } from '../gmail.service';
 import { sendSystemEmail } from '../system-mail';
-import pool from '../../../db/mysql/connection';
+import pool, { getPool } from '../../../db/mysql/connection';
+import { syncWithRegion } from '../../../db/tenant';
 
 // Boîte système par défaut (env.SYSTEM_MAIL_SENDER) dans les tests.
 const SYSTEM_EMAIL = env.SYSTEM_MAIL_SENDER;
@@ -12,8 +13,9 @@ async function createUser(
     email: string,
     roleId: number,
     tokens: { access: string | null; refresh: string | null } = { access: null, refresh: null },
+    target: typeof pool = pool,
 ): Promise<number> {
-    const conn = await pool.getConnection();
+    const conn = await target.getConnection();
     try {
         const [result] = await conn.execute(
             'INSERT INTO users (email, first_name, last_name, password, role_id, permission_id, oauth_token, refresh_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -47,6 +49,47 @@ describe('sendSystemEmail', () => {
         expect(sendEmail.mock.calls[0][0]).toEqual({ access_token: 'access', refresh_token: 'refresh' });
         expect(sendEmail.mock.calls[0][1].to).toBe('rh@test.local');
         expect(commercialId).toBeGreaterThan(0);
+    });
+
+    it('uses the Annemasse mailbox for the Annemasse tenant', async () => {
+        const annemasseMailbox = 'system-annemasse@test.local';
+        const previousAnnemasseMailbox = env.SYSTEM_MAIL_SENDER_ANNEMASSE;
+        env.SYSTEM_MAIL_SENDER_ANNEMASSE = annemasseMailbox;
+        const annemassePool = getPool('annemasse');
+        try {
+            await syncWithRegion('annemasse', async () => {
+                // Les deux boîtes existent dans la base Annemasse : seule la boîte
+                // dédiée au tenant doit être retenue (sinon le mail part de l'identité
+                // Réunion, cf. #1297).
+                await annemassePool.execute('DELETE FROM users WHERE email IN (?, ?)', [
+                    SYSTEM_EMAIL,
+                    annemasseMailbox,
+                ]);
+                await createUser(
+                    SYSTEM_EMAIL,
+                    1,
+                    { access: 'reunion-access', refresh: 'reunion-refresh' },
+                    annemassePool,
+                );
+                await createUser(
+                    annemasseMailbox,
+                    2,
+                    { access: 'annemasse-access', refresh: 'annemasse-refresh' },
+                    annemassePool,
+                );
+
+                await sendSystemEmail({ to: 'rh@annemasse.test', subject: 'AB', html: '<p>AB</p>' });
+            });
+
+            expect(sendEmail).toHaveBeenCalledTimes(1);
+            expect(sendEmail.mock.calls[0][0]).toEqual({
+                access_token: 'annemasse-access',
+                refresh_token: 'annemasse-refresh',
+            });
+        } finally {
+            env.SYSTEM_MAIL_SENDER_ANNEMASSE = previousAnnemasseMailbox;
+            await annemassePool.execute('DELETE FROM users WHERE email IN (?, ?)', [SYSTEM_EMAIL, annemasseMailbox]);
+        }
     });
 
     // Garde de non-régression : boîte système absente (compte supprimé, autre
